@@ -212,25 +212,33 @@ def release_ollama_memory(cfg: Config) -> None:
         gc.collect()
 
 
-def cleanup_temp(cfg: Config, *, max_age_hours: int = 24) -> int:
-    """Remove stale files from the temp directory. Returns count removed."""
-    removed = 0
+def cleanup_temp(cfg: Config, *, max_age_hours: int = 24,
+                 dry_run: bool = False) -> list[tuple[Path, int]]:
+    """Remove stale files from the temp directory.
+
+    Returns ``[(path, size_bytes), ...]`` — files removed, or files
+    that *would* be removed when ``dry_run=True`` (nothing is deleted
+    in that mode; empty directories are only removed on a real run).
+    """
+    stale: list[tuple[Path, int]] = []
+    if not cfg.tmp_dir.exists():
+        return stale
     now = time.time()
     cutoff = now - max_age_hours * 3600
-    if not cfg.tmp_dir.exists():
-        return 0
     for path in sorted(cfg.tmp_dir.rglob("*"), reverse=True):
         try:
             if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink(missing_ok=True)
-                removed += 1
-            elif path.is_dir() and not any(path.iterdir()):
+                size = path.stat().st_size
+                if not dry_run:
+                    path.unlink(missing_ok=True)
+                stale.append((path, size))
+            elif path.is_dir() and not dry_run and not any(path.iterdir()):
                 path.rmdir()
         except OSError:
             continue
-    if removed:
-        log.info("Cleaned %d stale temp file(s).", removed)
-    return removed
+    if stale and not dry_run:
+        log.info("Cleaned %d stale temp file(s).", len(stale))
+    return stale
 
 
 def disk_free_gb(path: Path) -> float:

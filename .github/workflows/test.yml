@@ -1,0 +1,38 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-mock pytest-cov
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Run tests
+        run: |
+          set +e
+          python -m pytest tests/ -q --tb=short 2>&1 | tee pytest-out.txt
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "### pytest failed (exit $rc)"
+            echo '```'
+            tail -n 200 pytest-out.txt
+            echo '```'
+            exit "$rc"
+          fi

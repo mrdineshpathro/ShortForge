@@ -709,6 +709,145 @@ class Database:
         rows = self.connection.execute("SELECT * FROM jobs ORDER BY id").fetchall()
         return [dict(r) for r in rows]
 
+    # ------------------------------------------------------------------ #
+    # stats (shortforge stats — v2.4.0)
+    # ------------------------------------------------------------------ #
+    def stats(self, since: str | None = None, *,
+              daily_cap: int = 3) -> dict[str, Any]:
+        """Aggregate lifetime metrics for ``shortforge stats``.
+
+        *since* is an ISO date/datetime lower bound; all timestamps in
+        this schema are ISO strings, so lexicographic comparison is
+        valid. ``since=None`` aggregates everything. *daily_cap* is the
+        configured DAILY_VIDEO_LIMIT (used for full-cap day counts).
+        """
+        conn = self.connection
+
+        def one(sql: str, params: tuple = ()) -> tuple:
+            return tuple(conn.execute(sql, params).fetchone() or ())
+
+        def many(sql: str, params: tuple = ()) -> list[tuple]:
+            return [tuple(r) for r in conn.execute(sql, params).fetchall()]
+
+        where = " WHERE discovered_at >= ?" if since else ""
+        params: tuple = (since,) if since else ()
+        repos_total, processed, stars_now = (
+            one("SELECT COUNT(*), COALESCE(SUM(processed),0), "
+                "COALESCE(SUM(stars),0) FROM repositories" + where,
+                params)
+            or (0, 0, 0)
+        )
+
+        # star history: observations + per-repo growth (first → last)
+        star_rows = many(
+            "SELECT github_id, observed_at, stars FROM star_history"
+            + (" WHERE observed_at >= ?" if since else "")
+            + " ORDER BY github_id, observed_at",
+            params,
+        )
+        first_seen: dict[int, int] = {}
+        last_seen: dict[int, int] = {}
+        for gid, _obs, stars in star_rows:
+            first_seen.setdefault(gid, stars)
+            last_seen[gid] = stars
+        star_growth = sum(last_seen[g] - first_seen[g] for g in last_seen)
+
+        # jobs
+        stage_rows = many(
+            "SELECT stage, COUNT(*) FROM jobs"
+            + (" WHERE created_at >= ?" if since else "")
+            + " GROUP BY stage",
+            params,
+        )
+        by_stage = {stage: n for stage, n in stage_rows}
+        jobs_total = sum(by_stage.values())
+        delivered = by_stage.get("DELIVERED", 0)
+        failed = by_stage.get("FAILED", 0)
+        in_progress = sum(n for stage, n in by_stage.items()
+                          if stage not in ("DELIVERED", "FAILED"))
+        decided = delivered + failed
+        success_rate = round(100.0 * delivered / decided, 1) \
+            if decided else None
+
+        # slots / cap usage
+        slot_rows = many(
+            "SELECT state, COUNT(*) FROM daily_slots"
+            + (" WHERE slot_date >= ?" if since else "")
+            + " GROUP BY state",
+            params,
+        )
+        slots_by_state = {state: n for state, n in slot_rows}
+        cap_days = one(
+            "SELECT COUNT(*) FROM (SELECT slot_date FROM daily_slots"
+            " WHERE state = 'delivered'"
+            + (" AND slot_date >= ?" if since else "")
+            + " GROUP BY slot_date HAVING COUNT(*) >= ?)",
+            (*params, daily_cap),
+        )[0] or 0
+        active_days = one(
+            "SELECT COUNT(DISTINCT slot_date) FROM daily_slots"
+            " WHERE state = 'delivered'"
+            + (" AND slot_date >= ?" if since else ""),
+            params,
+        )[0] or 0
+
+        # confirmed uploads
+        up_total, up_first, up_last = (
+            one("SELECT COUNT(*), MIN(uploaded_at), MAX(uploaded_at) "
+                "FROM upload_history"
+                + (" WHERE uploaded_at >= ?" if since else ""),
+                params)
+            or (0, None, None)
+        )
+
+        # telegram deliveries (sent only)
+        kind_rows = many(
+            "SELECT message_kind, COUNT(*) FROM deliveries"
+            " WHERE state = 'sent'"
+            + (" AND updated_at >= ?" if since else "")
+            + " GROUP BY message_kind",
+            params,
+        )
+        sent_by_kind = {kind: n for kind, n in kind_rows}
+
+        return {
+            "since": since or "all-time",
+            "repositories": {
+                "discovered": repos_total or 0,
+                "processed": processed or 0,
+                "current_stars": stars_now or 0,
+                "star_observations": len(star_rows),
+                "star_growth": star_growth,
+            },
+            "jobs": {
+                "total": jobs_total,
+                "delivered": delivered,
+                "failed": failed,
+                "in_progress": in_progress,
+                "by_stage": by_stage,
+                "success_rate_pct": success_rate,
+            },
+            "slots": {
+                "delivered": slots_by_state.get("delivered", 0),
+                "missed": slots_by_state.get("missed", 0),
+                "blocked": slots_by_state.get("blocked", 0),
+                "other": sum(n for state, n in slots_by_state.items()
+                             if state not in
+                             ("delivered", "missed", "blocked")),
+                "full_cap_days": cap_days,
+                "active_days": active_days,
+            },
+            "uploads": {
+                "confirmed": up_total or 0,
+                "first": up_first,
+                "last": up_last,
+            },
+            "telegram": {
+                "sent_total": sum(sent_by_kind.values()),
+                "sent_by_kind": sent_by_kind,
+            },
+        }
+
 
 def local_date_for(cfg_tz, when: datetime | None = None) -> str:
     """Local calendar date string for the configured timezone."""

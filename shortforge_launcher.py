@@ -49,7 +49,7 @@ PENDING_MARKER = "pending-job.json"
 # launcher would otherwise take (deadlock if it were a job command).
 OFFLINE_COMMANDS = {
     "help", "-h", "--help", "version", "--version", "-V",
-    "status", "logs", "stop", "doctor", "watchdog",
+    "status", "logs", "stop", "doctor", "watchdog", "stats",
 }
 
 # Commands that start real work (must pass the update check first).
@@ -129,7 +129,7 @@ def _print_version() -> int:
     if release_dir and (release_dir / "VERSION").exists():
         release_version = (release_dir / "VERSION").read_text(
             encoding="utf-8").strip()
-    print("ShortForge launcher: 2.3.0 (stable, update-before-start)")
+    print("ShortForge launcher: 2.4.0 (stable, update-before-start)")
     print(f"app: {app_version} (checkout at {LAUNCHER_DIR})")
     print(f"active release: {release_version}")
     return 0

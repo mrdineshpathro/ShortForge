@@ -171,6 +171,29 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _github_rate_probe() -> tuple[str, str, str, bool]:
+    """Live GitHub API reachability row for ``doctor --online``.
+
+    Unauthenticated /rate_limit only — no token involved, nothing
+    secret printed. Returns (name, status, detail, bad).
+    """
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(
+                "https://api.github.com/rate_limit",
+                timeout=5) as resp:  # noqa: S310 (fixed trusted host)
+            payload = json.loads(resp.read().decode("utf-8"))
+        remaining = (payload.get("resources", {})
+                          .get("core", {})
+                          .get("remaining"))
+        return ("GitHub API", "OK",
+                f"reachable, rate limit remaining: {remaining}", False)
+    except Exception as exc:  # noqa: BLE001
+        return ("GitHub API", "FAIL",
+                f"unreachable ({str(exc)[:70]})", True)
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Deep health check — works offline for local components."""
     cfg = _cfg()
@@ -309,6 +332,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         add("Telegram config", "MISSING",
             "set TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID", bad=True)
+
+    # live network probes — strictly opt-in (default doctor is offline)
+    if getattr(args, "online", False):
+        add(*_github_rate_probe())
 
     # update source
     if cfg.update_repo:
@@ -1163,31 +1190,121 @@ def cmd_logs(args: argparse.Namespace) -> int:
         return EXIT_OK
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    """Lifetime (or windowed) pipeline metrics — fully offline."""
+    cfg = _cfg()
+    from datetime import date, timedelta
+
+    from .db import Database
+
+    since = None
+    if getattr(args, "days", 0) and args.days > 0:
+        since = (date.today() - timedelta(days=args.days)).isoformat()
+
+    db = Database(cfg.db_path)
+    try:
+        data = db.stats(since=since, daily_cap=cfg.daily_video_limit)
+    finally:
+        db.close()
+
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+
+    window = f"last {args.days} days" if since else "all time"
+    table = Table(title=f"ShortForge stats ({window})",
+                  border_style="blue")
+    table.add_column("Metric")
+    table.add_column("Value", justify="right")
+
+    def row(label: str, value: object) -> None:
+        table.add_row(label, str(value))
+
+    r = data["repositories"]
+    row("Repos discovered", r["discovered"])
+    row("Repos processed (video made)", r["processed"])
+    row("Current stars (sum)", r["current_stars"])
+    row("Star growth", r["star_growth"])
+    row("Star observations", r["star_observations"])
+
+    j = data["jobs"]
+    row("Jobs total", j["total"])
+    row("Videos delivered", j["delivered"])
+    row("Jobs failed", j["failed"])
+    row("Jobs in progress", j["in_progress"])
+    rate = j["success_rate_pct"]
+    row("Success rate", f"{rate}%" if rate is not None else "n/a")
+
+    s = data["slots"]
+    row("Slots delivered / missed / blocked",
+        f"{s['delivered']} / {s['missed']} / {s['blocked']}")
+    row("Days at full cap",
+        f"{s['full_cap_days']} (of {s['active_days']} active day(s))")
+
+    u = data["uploads"]
+    span = f"  {u['first'][:10]} → {u['last'][:10]}" if u["first"] else ""
+    row("Confirmed uploads", f"{u['confirmed']}{span}")
+
+    t = data["telegram"]
+    kinds = ", ".join(f"{k}={n}" for k, n in
+                      sorted(t["sent_by_kind"].items())) or "none yet"
+    row("Telegram sent", f"{t['sent_total']} ({kinds})")
+
+    console.print(table)
+    return EXIT_OK
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     cfg = _cfg()
     from .hardware import cleanup_temp
 
-    removed = cleanup_temp(cfg, max_age_hours=args.older_than)
-    freed_hint = ""
+    items = cleanup_temp(cfg, max_age_hours=args.older_than,
+                         dry_run=args.dry_run)
+    freed = sum(size for _path, size in items)
+
+    completed_count = 0
     if args.completed:
         # remove intermediates of delivered jobs (keep final + assets)
         from .db import Database, Stage as _S
         db = Database(cfg.db_path)
-        cleaned = 0
         for job in db.all_jobs():
             if job["stage"] != _S.DELIVERED or not job["output_dir"]:
                 continue
-            out = Path(job["output_dir"])
-            for name in ("recording_norm.mp4",):
-                f = out / name
-                if f.exists():
+            f = Path(job["output_dir"]) / "recording_norm.mp4"
+            if f.exists():
+                if not args.dry_run:
                     f.unlink()
-                    cleaned += 1
-        freed_hint = f", {cleaned} completed-job intermediate(s)"
-    _msg(f"Cleaned {removed} temp file(s){freed_hint}.", "green")
-    if not args.dry_run:
-        _msg("Pending/failed uploads are never deleted automatically.",
-             "dim")
+                completed_count += 1
+        db.close()
+
+    completed_hint = (f", {completed_count} completed-job intermediate(s)"
+                      if args.completed else "")
+
+    def fmt(n: int) -> str:
+        if n >= 1024 ** 3:
+            return f"{n / 1024 ** 3:.1f} GB"
+        if n >= 1024 ** 2:
+            return f"{n / 1024 ** 2:.1f} MB"
+        return f"{n / 1024:.1f} KB"
+
+    if args.dry_run:
+        _msg(f"Dry run: would remove {len(items)} temp file(s) "
+             f"({fmt(freed)}){completed_hint} — "
+             "nothing was deleted.", "yellow")
+        for path, size in items[:20]:
+            try:
+                shown = path.relative_to(cfg.tmp_dir)
+            except ValueError:
+                shown = path
+            _msg(f"  {shown}  ({fmt(size)})", "dim")
+        if len(items) > 20:
+            _msg(f"  … and {len(items) - 20} more", "dim")
+        return EXIT_OK
+
+    _msg(f"Cleaned {len(items)} temp file(s) "
+         f"({fmt(freed)}){completed_hint}.", "green")
+    _msg("Pending/failed uploads are never deleted automatically.",
+         "dim")
     return EXIT_OK
 
 
@@ -1266,8 +1383,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="health check everything")
     p.add_argument("--online", action="store_true",
-                   help="also verify Telegram live")
+                   help="also run live network probes "
+                        "(Telegram, GitHub API)")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
+        "stats",
+        help="lifetime pipeline metrics (offline)")
+    p.add_argument("--days", type=int, default=0, metavar="N",
+                   help="only count the last N days (0 = all time)")
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable output")
+    p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("search", help="discover and rank repositories")
     p.add_argument("--category", choices=[

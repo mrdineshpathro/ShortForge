@@ -1048,6 +1048,92 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------------------
+# Watchdog: revive the scheduler if an OEM task-killer / Doze got it.
+# Registered as a periodic termux-job-scheduler entry (install.sh) and
+# usable from cron/systemd timers on desktops. Probe-only with respect
+# to jobs/slots/the daily cap — it never touches pipeline state.
+# ---------------------------------------------------------------------------
+def _scheduler_running() -> bool:
+    """True when the shared process lock is held (a live `start` run)."""
+    from .update.updater import ProcessLock
+
+    lock = ProcessLock()
+    if lock.acquire():
+        lock.release()
+        return False
+    return True
+
+
+def _restart_scheduler(cfg) -> bool:
+    """Best-effort restart: termux-services > systemd > detached spawn."""
+    # 1) termux-services (runit): `sv up` is idempotent — starts when
+    #    down, no-op when already running.
+    if shutil.which("sv"):
+        try:
+            proc = subprocess.run(["sv", "up", "shortforge"],
+                                  capture_output=True, timeout=30)
+            if proc.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # 2) systemd user session
+    if shutil.which("systemctl"):
+        try:
+            proc = subprocess.run(
+                ["systemctl", "--user", "start", "shortforge.service"],
+                capture_output=True, timeout=30)
+            if proc.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # 3) detached spawn through the launcher (full update gate)
+    try:
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        log_fh = open(cfg.log_dir / "watchdog.log", "a",
+                      encoding="utf-8")
+        launcher = Path(__file__).resolve().parent.parent / \
+            "shortforge_launcher.py"
+        subprocess.Popen(
+            [sys.executable, str(launcher), "start"],
+            stdout=log_fh, stderr=log_fh, stdin=subprocess.DEVNULL,
+            start_new_session=True, cwd=str(launcher.parent),
+        )
+        log_fh.close()
+        return True
+    except OSError as exc:
+        log.warning("Watchdog could not spawn scheduler: %s", exc)
+        return False
+
+
+def cmd_watchdog(args: argparse.Namespace) -> int:
+    """Check scheduler liveness; restart it when it is down.
+
+    Exit codes: 0 = running (or restarted), 3 = not running (--check),
+    1 = restart failed.
+    """
+    cfg = _cfg()
+    running = _scheduler_running()
+
+    if getattr(args, "check", False):
+        if running:
+            _msg("scheduler: running", "green")
+            return EXIT_OK
+        _msg("scheduler: NOT running", "yellow")
+        return 3
+
+    if running:
+        return EXIT_OK  # quiet — the common case for periodic ticks
+
+    _msg("Scheduler not running — restarting", "yellow")
+    if _restart_scheduler(cfg):
+        _msg("Restart requested.", "green")
+        return EXIT_OK
+    _msg("Could not restart the scheduler — check logs/watchdog.log",
+         "red")
+    return 1
+
+
 def cmd_logs(args: argparse.Namespace) -> int:
     cfg = _cfg()
     log_file = cfg.log_dir / "shortforge.log"
@@ -1259,6 +1345,13 @@ def build_parser() -> argparse.ArgumentParser:
                    ).set_defaults(func=cmd_start)
     sub.add_parser("stop", help="stop the background scheduler"
                    ).set_defaults(func=cmd_stop)
+    watchdog_p = sub.add_parser(
+        "watchdog",
+        help="revive the scheduler if it was killed (periodic safe)")
+    watchdog_p.add_argument(
+        "--check", action="store_true",
+        help="report liveness only (exit 3 when not running)")
+    watchdog_p.set_defaults(func=cmd_watchdog)
 
     p = sub.add_parser("logs", help="show scheduler logs")
     p.add_argument("-f", "--follow", action="store_true")

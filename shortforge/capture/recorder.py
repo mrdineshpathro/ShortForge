@@ -137,7 +137,14 @@ class GitHubRecorder:
                      timestamps: list[dict[str, Any]] | None,
                      narration_duration: float,
                      progress: Callable[[str], None] | None) -> Path:
-        if resolve_capture_backend(self.cfg) == "cdp":
+        backend = resolve_capture_backend(self.cfg)
+        if backend == "card":
+            return self._record_card(
+                cand, analysis, out_path,
+                narration_duration=narration_duration,
+                progress=progress,
+            )
+        if backend == "cdp":
             return self._record_cdp(
                 cand, analysis, out_path,
                 timestamps=timestamps,
@@ -148,6 +155,23 @@ class GitHubRecorder:
             cand, analysis, out_path,
             timestamps=timestamps,
             narration_duration=narration_duration,
+            progress=progress,
+        )
+
+    # ------------------------------------------------------------------ #
+    def _record_card(self, cand: RepoCandidate, analysis: RepoAnalysis,
+                     out_path: Path, *,
+                     narration_duration: float,
+                     progress: Callable[[str], None] | None) -> Path:
+        """Offline metadata card (CAPTURE_BACKEND=card, opt-in)."""
+        from .card_renderer import build_card
+
+        if progress:
+            progress("Offline card mode — not a live-page recording")
+        return build_card(
+            cand, analysis, out_path,
+            duration=narration_duration or 40.0,
+            font_file=self.cfg.font_file,
             progress=progress,
         )
 

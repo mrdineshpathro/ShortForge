@@ -336,27 +336,56 @@ def _make_bare_python(tmp_path: Path) -> Path:
 
 def _bare_env(tmp_path: Path) -> dict[str, str]:
     env = dict(os.environ)
+    env["HOME"] = str(tmp_path / "home-user")
     env["SHORTFORGE_HOME"] = str(tmp_path / "home")
     env["SHORTFORGE_ENV_FILE"] = str(tmp_path / "no.env")
-    # never inherit a handoff/update state from the test runner
-    env.pop("SHORTFORGE_LAUNCHER_HANDOFF", None)
-    env.pop("SHORTFORGE_UPDATE_CHECKED", None)
+    # never inherit launcher/update state from the test runner
+    for var in ("SHORTFORGE_LAUNCHER_HANDOFF", "SHORTFORGE_UPDATE_CHECKED",
+                "SHORTFORGE_ORIG_CWD", "SHORTFORGE_RUNNING_VERSION",
+                "SHORTFORGE_UPDATE_REPO", "PYTHONPATH"):
+        env.pop(var, None)
     (tmp_path / "home").mkdir(exist_ok=True)
+    (tmp_path / "home-user").mkdir(exist_ok=True)
     return env
 
 
 def test_launcher_falls_back_to_project_venv(tmp_path):
-    """Bare interpreter + project .venv => job runs via venv, not pended."""
+    """Bare interpreter + project .venv => job runs via venv, not pended.
+
+    Self-contained: builds an isolated checkout with its own `.venv`
+    (interpreter symlinked to this test's python, which has the app
+    deps) so the test does not depend on CI layout.
+    """
     bare = _make_bare_python(tmp_path)
     # sanity: the bare interpreter really cannot see app dependencies
     probe = subprocess.run([str(bare), "-c", "import dotenv"],
                            capture_output=True)
     assert probe.returncode != 0, "bare venv must not see site-packages"
 
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    shutil.copy(LAUNCHER, checkout / "shortforge_launcher.py")
+    shutil.copytree(ROOT / "shortforge", checkout / "shortforge",
+                    ignore=shutil.ignore_patterns("__pycache__",
+                                                  "*.pyc"))
+    venv_bin = checkout / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    # Wrapper, not a symlink: a bare `bin/python` symlink would miss
+    # pyvenv.cfg and silently degrade to system python. The wrapper
+    # execs this test's interpreter (which has the app deps) with the
+    # child's cwd providing the checkout package.
+    py = venv_bin / "python"
+    py.write_text(
+        "#!/bin/sh\n"
+        f"exec '{sys.executable}' \"$@\"\n",
+        encoding="utf-8",
+    )
+    py.chmod(0o755)
+
     proc = subprocess.run(
-        [str(bare), str(LAUNCHER), "clean"],
+        [str(bare), str(checkout / "shortforge_launcher.py"), "clean"],
         capture_output=True, text=True, timeout=120,
-        env=_bare_env(tmp_path), cwd=str(ROOT),
+        env=_bare_env(tmp_path), cwd=str(checkout),
     )
     assert proc.returncode != 75, (
         f"job must not be pended when .venv exists:\n{proc.stderr}")

@@ -414,3 +414,44 @@ def test_launcher_pends_with_install_hint_when_no_venv(tmp_path):
     assert proc.returncode == 75, proc.stderr
     assert "install.sh" in proc.stderr, proc.stderr
     assert (tmp_path / "home" / "pending-job.json").exists()
+
+
+def test_sign_and_verify_work_without_app_dependencies(tmp_path):
+    """CI's sign/verify steps run on a bare interpreter: the update
+    package's crypto/manifest layer must never import shortforge.config
+    (python-dotenv) — regression for release run 50633971276."""
+    bare = _make_bare_python(tmp_path)
+    # sanity: bare interpreter cannot see app dependencies
+    probe = subprocess.run([str(bare), "-c", "import dotenv"],
+                           capture_output=True)
+    assert probe.returncode != 0
+
+    from shortforge.update import ed25519
+    secret_b64, pub_b64 = ed25519.keypair_b64()
+
+    artifact = tmp_path / "shortforge-9.9.9.tar.gz"
+    artifact.write_bytes(b"dummy release artifact")
+    out = tmp_path / "dist"
+    env = _bare_env(tmp_path)
+    env["SHORTFORGE_RELEASE_SIGNING_KEY"] = secret_b64
+    env["SHORTFORGE_RELEASE_PUBLIC_KEY"] = pub_b64
+
+    sign = subprocess.run(
+        [str(bare), str(ROOT / "tools" / "sign_release.py"),
+         str(artifact), "--version", "9.9.9", "--out", str(out)],
+        capture_output=True, text=True, timeout=60,
+        env=env, cwd=str(ROOT),
+    )
+    assert sign.returncode == 0, sign.stderr
+    assert (out / "manifest.json").is_file()
+    assert (out / "manifest.json.sig").is_file()
+
+    verify = subprocess.run(
+        [str(bare), str(ROOT / "tools" / "sign_release.py"),
+         str(artifact), "--version", "9.9.9", "--verify",
+         "--out", str(out)],
+        capture_output=True, text=True, timeout=60,
+        env=env, cwd=str(ROOT),
+    )
+    assert verify.returncode == 0, verify.stderr
+    assert "OK" in verify.stdout

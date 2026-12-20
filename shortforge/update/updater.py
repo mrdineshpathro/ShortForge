@@ -19,8 +19,8 @@ Layout (all outside the release directory):
     output/                <- videos
     logs/
     releases/
-      2.0.0/ ...           <- versioned release trees
-      current -> 2.0.0     <- atomic symlink
+      2.1.0/ ...           <- versioned release trees
+      current -> 2.1.0     <- atomic symlink
     backups/
 """
 

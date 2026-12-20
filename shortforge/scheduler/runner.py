@@ -85,6 +85,7 @@ class SchedulerRunner:
 
         # 0. Recovery housekeeping (never sends anything).
         self.slots.ensure_today()
+        summary["missed_closed"] += self._recover_stuck_slots()
         summary["blocked"] = len(self.db.blocked_slots(self.slots.local_date))
 
         # 1. Catch-up + due deliveries (in slot order, one at a time).
@@ -157,16 +158,93 @@ class SchedulerRunner:
         )
         self.db.set_slot_state(local_date, slot_no, "preparing")
 
-        pipeline = self._pipeline()
-        # Analysis must be available for candidate scoring side-effects;
-        # run_job executes through READY (upload happens when due).
-        result_job = pipeline.run_job(job_id)
+        try:
+            pipeline = self._pipeline()
+            # Analysis must be available for candidate scoring side-effects;
+            # run_job executes through READY (upload happens when due).
+            result_job = pipeline.run_job(job_id)
+        except Exception:
+            # One immediate retry: a transient blip (network, Ollama
+            # restart) must not burn the slot. A persistent failure
+            # leaves the slot `preparing` with a FAILED job, which
+            # _recover_stuck_slots() re-arms for the due-delivery
+            # resume and closes as missed once the delivery time
+            # passes — never a limbo state.
+            result_job = self._pipeline().run_job(job_id, force=True)
 
         # Re-check the date & quota right before marking ready.
         if self.slots.local_date != local_date:
+            self.db.set_slot_state(local_date, slot_no, "missed")
             raise RuntimeError("Local date changed during preparation")
         self.db.set_slot_state(local_date, slot_no, "ready")
         return int(result_job["id"])
+
+    # ------------------------------------------------------------------ #
+    def _recover_stuck_slots(self) -> int:
+        """Heal, arm or close today's slots left non-terminal by a dead
+        worker.
+
+        A crashed prepare or a killed scheduler leaves `reserved`/
+        `preparing` rows behind: they never deliver, never close, and
+        are invisible to the shortfall report. The scheduler is
+        single-instance, so anything non-terminal here is orphaned:
+
+        * job DELIVERED / READY   -> mirror the state onto the slot;
+        * job FAILED before due   -> re-arm it (reset_for_retry) so the
+          due-delivery path resumes it — a single flip, no retry loop;
+        * job FAILED at/after due -> close as missed (terminal, shows
+          up in the shortfall report);
+        * job missing             -> close as missed;
+        * job UPLOADING           -> untouched (uncertain upload: only
+          `shortforge resend` may reconcile it);
+        * job mid-pipeline        -> untouched: the due-delivery path
+          finishes preparation when the slot comes due (never start a
+          second worker for an in-flight job).
+
+        Returns the number of slots closed as missed.
+        """
+        missed = 0
+        healed = 0
+        today = self.slots.local_date
+        now = self.clock.now()
+        for slot in self.db.slots_for_day(today):
+            if slot["state"] not in ("reserved", "preparing"):
+                continue
+            slot_no = int(slot["slot_no"])
+            job_id = slot.get("job_id")
+            job = self.db.get_job(int(job_id)) if job_id else None
+            due = self.slots.slot_datetime(today, slot_no)
+            if job is None:
+                self.db.set_slot_state(today, slot_no, "missed")
+                healed += 1
+                missed += 1
+                continue
+            stage = job["stage"]
+            if stage == Stage.DELIVERED:
+                self.db.set_slot_state(today, slot_no, "delivered")
+                healed += 1
+            elif stage == Stage.READY:
+                self.db.set_slot_state(today, slot_no, "ready")
+                healed += 1
+            elif stage == Stage.FAILED:
+                if now >= due:
+                    self.db.set_slot_state(today, slot_no, "missed")
+                    healed += 1
+                    missed += 1
+                    log.warning("Slot %s #%s closed as missed "
+                                "(prepare failed).", today, slot_no)
+                else:
+                    # Arm once: following ticks see an active stage and
+                    # leave it for the due-delivery resume.
+                    self.db.reset_for_retry(int(job_id))
+                    log.info("Slot %s #%s: failed prepare armed for "
+                             "the due-delivery resume.",
+                             today, slot_no)
+            # UPLOADING (uncertain) and mid-pipeline stages: leave alone.
+        if healed:
+            log.info("Recovered %d stuck slot(s) for %s "
+                     "(%d closed as missed).", healed, today, missed)
+        return missed
 
     def _deliver_slot(self, slot: dict) -> None:
         """Upload the prepared video for a due slot (cap checked first)."""
@@ -264,6 +342,7 @@ class SchedulerRunner:
         ensure_today(); backlog is NEVER sent on the next day."""
         summary = {"processed": 0, "errors": []}
         self.slots.ensure_today()
+        self._recover_stuck_slots()
         today = self.slots.local_date
         now = self.clock.now()
 

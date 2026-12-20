@@ -733,6 +733,14 @@ def cmd_history(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _pending_command(pending: dict) -> str:
+    """Shell form of a pended job's argv ('' when unavailable)."""
+    argv = pending.get("argv") or []
+    if not isinstance(argv, list) or not argv:
+        return ""
+    return "shortforge " + " ".join(str(a) for a in argv)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     """Today's progress: confirmed out of 3, slot states, next send."""
     cfg = _cfg()
@@ -748,6 +756,66 @@ def cmd_status(args: argparse.Namespace) -> int:
     summary = db.daily_summary(today)
     confirmed = summary["confirmed"]
     limit = cfg.daily_video_limit
+    nxt = slots.next_delivery_time()
+    shortfalls = [
+        s for s in summary["slots"]
+        if s["state"] in ("missed", "blocked", "open")
+    ]
+
+    # pending launcher marker: view, optionally clear, expose in --json
+    home = Path(os.environ.get("SHORTFORGE_HOME",
+                               Path.home() / ".shortforge"))
+    pending_file = home / "pending-job.json"
+    pending = None
+    if pending_file.exists():
+        try:
+            pending = json.loads(pending_file.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            pending = None
+    clear = bool(getattr(args, "clear_pending", False))
+    cleared = False
+    if clear and pending_file.exists():
+        try:
+            pending_file.unlink()
+        except OSError:
+            pass
+        cleared = True
+
+    if bool(getattr(args, "json", False)):
+        payload = {
+            "date": today,
+            "timezone": cfg.timezone_name,
+            "confirmed": confirmed,
+            "limit": limit,
+            "next_delivery": nxt.strftime("%H:%M") if nxt else None,
+            "slots": [
+                {
+                    "slot_no": s["slot_no"],
+                    "time": s["slot_time"],
+                    "state": s["state"],
+                    "repository": s.get("full_name"),
+                    "job_stage": s.get("job_stage"),
+                }
+                for s in summary["slots"]
+            ],
+            "shortfall": (
+                [f"#{s['slot_no']}={s['state']}" for s in shortfalls]
+                if confirmed < limit else []
+            ),
+            "pending": (
+                None if cleared else (
+                    {
+                        "since": pending.get("since"),
+                        "reason": pending.get("reason"),
+                        "command": _pending_command(pending),
+                    }
+                    if pending else None
+                )
+            ),
+            "pending_cleared": cleared,
+        }
+        print(json.dumps(payload, indent=2))
+        return EXIT_OK
 
     color = "green" if confirmed >= limit else "yellow"
     header = Text.assemble(
@@ -769,14 +837,17 @@ def cmd_status(args: argparse.Namespace) -> int:
     }
     for s in summary["slots"]:
         st = s["state"]
+        label = f"[{state_style.get(st, 'white')}]{st}[/]"
+        stage = s.get("job_stage")
+        if st in ("reserved", "preparing", "uploading") and stage:
+            # why a slot is not progressing, at a glance
+            label += f" [dim](job {stage})[/]"
         table.add_row(
-            f"#{s['slot_no']}", s["slot_time"],
-            f"[{state_style.get(st, 'white')}]{st}[/]",
+            f"#{s['slot_no']}", s["slot_time"], label,
             s.get("full_name") or "-",
         )
     console.print(table)
 
-    nxt = slots.next_delivery_time()
     if confirmed >= limit:
         _msg("Daily limit reached — no further video work until "
              "tomorrow.", "green")
@@ -786,27 +857,24 @@ def cmd_status(args: argparse.Namespace) -> int:
         _msg("All slots for today have passed.", "dim")
 
     # shortfall causes
-    shortfalls = [
-        s for s in summary["slots"]
-        if s["state"] in ("missed", "blocked", "open")
-    ]
     if shortfalls and confirmed < limit:
         causes = ", ".join(
             f"#{s['slot_no']}={s['state']}" for s in shortfalls
         )
         _msg(f"Shortfall: {causes}", "yellow")
 
-    # pending update / jobs
-    home = Path(os.environ.get("SHORTFORGE_HOME",
-                               Path.home() / ".shortforge"))
-    pending = home / "pending-job.json"
-    if pending.exists():
-        try:
-            data = json.loads(pending.read_text(encoding="utf-8"))
-            _msg(f"Pending job (since {data.get('since')}): "
-                 f"{data.get('reason')}", "yellow")
-        except (ValueError, OSError):
-            pass
+    # pending launcher job: show it WITH the exact re-run command
+    if pending:
+        _msg(f"Pending job (since {pending.get('since')}): "
+             f"{pending.get('reason')}", "yellow")
+        cmd = _pending_command(pending)
+        if cmd:
+            _msg(f"  re-run: {cmd}", "dim")
+        if "cannot load app" in str(pending.get("reason") or ""):
+            _msg("  fix: run ./install.sh, then re-run the command above",
+                 "dim")
+    if cleared:
+        _msg("Pending marker cleared.", "green")
     return EXIT_OK
 
 
@@ -1129,9 +1197,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(func=cmd_history)
 
-    sub.add_parser("status",
-                   help="today's progress (x/3, slot states, next send)"
-                   ).set_defaults(func=cmd_status)
+    status_p = sub.add_parser(
+        "status",
+        help="today's progress (x/3, slot states, next send)")
+    status_p.add_argument("--json", action="store_true",
+                          help="machine-readable status (for scripts)")
+    status_p.add_argument("--clear-pending", action="store_true",
+                          help="dismiss a stale pending-job marker")
+    status_p.set_defaults(func=cmd_status)
 
     sub.add_parser("schedule", help="show the upload schedule"
                    ).set_defaults(func=cmd_schedule)

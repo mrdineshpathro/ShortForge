@@ -43,7 +43,30 @@ jobs:
       - name: Run test suite
         env:
           REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
-        run: python -m pytest tests/ -q
+        shell: bash
+        run: |
+          set +e
+          python -m pytest tests/ -q --tb=short 2>&1 | tee pytest-out.txt
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            {
+              echo "### pytest failed (exit $rc)"
+              echo '```'
+              tail -n 200 pytest-out.txt
+              echo '```'
+              echo '```'
+              echo "python: $(python -V 2>&1)"
+              python -m pip list 2>/dev/null | grep -iE 'pytest|requests|rich|playwright|piper|dotenv|tzdata' || true
+              command -v ffmpeg >/dev/null && ffmpeg -version 2>/dev/null | head -1 || echo "ffmpeg: MISSING"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            # annotations are readable via the API even when log storage
+            # endpoints are unreachable from restricted networks
+            err=$(tail -n 150 pytest-out.txt | awk '{printf "%s%%0A", $0}')
+            echo "::error title=pytest failed (exit $rc)::${err}"
+            exit "$rc"
+          fi
 
   release:
     needs: test

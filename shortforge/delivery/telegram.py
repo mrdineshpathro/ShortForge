@@ -616,6 +616,17 @@ class DeliveryManager:
 
     def _send_thumbnail(self, job: dict[str, Any]) -> str:
         out_dir = Path(job["output_dir"])
+        # Real rendered image (v2.7.0) — lossless document, ready to
+        # upload to YouTube as-is.
+        jpg = out_dir / "thumbnail.jpg"
+        if jpg.exists() and jpg.stat().st_size > 0:
+            sent = self.client.send_document(
+                jpg,
+                caption=f"Thumbnail — {job.get('full_name', '')} "
+                        f"({jpg.stat().st_size // 1024} KB)",
+            )
+            return sent.message_id
+        # Legacy fallback: prompt text for external image generators.
         prompt_file = out_dir / "thumbnail_prompt.txt"
         prompt = prompt_file.read_text(encoding="utf-8") \
             if prompt_file.exists() else ""
@@ -639,7 +650,8 @@ class DeliveryManager:
                     "script.txt", "voiceover.mp3", "subtitles.srt",
                     "timestamps.json", "titles.txt", "description.txt",
                     "tags.txt", "hashtags.txt", "thumbnail_prompt.txt",
-                    "pinned_comment.txt", "final_short.mp4",
+                    "thumbnail.jpg", "pinned_comment.txt",
+                    "final_short.mp4",
                 )
             ]
             VideoEditor(self.cfg).make_zip(out_dir, files, zip_path)

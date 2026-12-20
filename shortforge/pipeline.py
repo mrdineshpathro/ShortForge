@@ -425,6 +425,26 @@ class Pipeline:
             bundle.pinned_comment + "\n", encoding="utf-8")
         (out_dir / "thumbnail_prompt.txt").write_text(
             thumb_prompt + "\n", encoding="utf-8")
+
+        # Real thumbnail image (v2.7.0) — best-effort: any failure
+        # keeps the legacy prompt-only thumbnail flow intact.
+        try:
+            from .capture.thumbnail import render_thumbnail
+            from .theme import palette as theme_palette
+
+            cand_data = self._load(job_id, "candidate") or {}
+            if cand_data:
+                render_thumbnail(
+                    self._candidate_from_dict(cand_data), analysis,
+                    out_dir / "thumbnail.jpg",
+                    hook=str(script_data.get("hook", "")),
+                    colors=theme_palette(self.cfg.theme,
+                                         self.cfg.accent_color),
+                    font_file=self.cfg.font_file,
+                )
+        except Exception as exc:  # noqa: BLE001 - thumbnail is optional
+            log.warning("Thumbnail render skipped: %s", exc)
+
         (out_dir / "seo.json").write_text(
             json.dumps(bundle.to_dict(), indent=2, ensure_ascii=False),
             encoding="utf-8",
@@ -439,7 +459,7 @@ class Pipeline:
                 "recording.webm", "subtitles.srt", "timestamps.json",
                 "final_short.mp4", "titles.txt", "description.txt",
                 "tags.txt", "hashtags.txt", "thumbnail_prompt.txt",
-                "pinned_comment.txt", "seo.json",
+                "thumbnail.jpg", "pinned_comment.txt", "seo.json",
             )
         ]
         VideoEditor(self.cfg).make_zip(out_dir, files)

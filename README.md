@@ -52,8 +52,10 @@ subscriptions, no YouTube publishing.**
   restyles cards, captions and watermark; opt-in weekly Telegram
   digest, manual any time with `stats --send`
 - 🌐 **Localization β** — `LANGUAGE=en|hi|ta`: Hindi/Tamil scripts,
-  CTAs and TTS routing (espeak `-v`, Piper `hi_IN`/`ta_IN` voices);
-  Unicode captions + matching fonts documented honestly
+  CTAs and TTS routing (espeak `-v`, Piper `hi_IN`/`ta_IN` voices
+  auto-found, Indic fonts auto-detected); Unicode captions
+- 🖼️ **Real thumbnails** — a themed 1080×1920 JPG rendered locally
+  from repo metadata + hook (the AI-prompt flow stays as fallback)
 
 ---
 

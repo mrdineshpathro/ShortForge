@@ -273,7 +273,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     console.print(table)
     if failures:
-        _msg(f"{failures} problem(s) found. See docs/TROUBLESHOOTING.md.",
+        _msg(f"{failures} problem(s) found. See docs/troubleshooting.md.",
              "red")
         return EXIT_ERROR
     _msg("All checks passed.", "bold green")

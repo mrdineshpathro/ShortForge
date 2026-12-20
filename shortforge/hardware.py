@@ -154,6 +154,15 @@ def detect_hardware(cfg: Config | None = None, *, force: bool = False) -> Hardwa
     ffprobe_path = find_tool("ffprobe")
     nvenc = detect_nvenc(ffmpeg_path) if ffmpeg_path else False
 
+    if nvenc and not present:
+        # h264_nvenc may be compiled into ffmpeg on machines with no GPU
+        # at all (distro builds, CI runners, VMs). Opening the encoder
+        # then fails at runtime ("Operation not permitted"), so require a
+        # real NVIDIA device before selecting it.
+        log.debug("h264_nvenc compiled in but no NVIDIA GPU present "
+                  "— falling back to libx264")
+        nvenc = False
+
     if cfg is not None and cfg.force_software_encoder:
         nvenc = False
 

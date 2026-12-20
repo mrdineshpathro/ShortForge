@@ -218,6 +218,89 @@ def test_missing_file_reported():
 
 
 # ---------------------------------------------------------------------------
+# encoder selection (regression: CI runners ship ffmpeg with h264_nvenc
+# compiled in but have NO GPU — selecting NVENC there fails at runtime)
+# ---------------------------------------------------------------------------
+def test_nvenc_requires_a_real_gpu(monkeypatch):
+    from shortforge import hardware
+    from shortforge.video.ffmpeg_utils import encoder_for
+
+    # Scenario A: distro ffmpeg lists h264_nvenc, but no NVIDIA device
+    # (GitHub Actions runner, VM, container).
+    monkeypatch.setattr(hardware, "_profile", None)
+    monkeypatch.setattr(hardware, "detect_nvidia", lambda: ("", 0, False))
+    monkeypatch.setattr(hardware, "detect_nvenc", lambda p: True)
+    hw = hardware.detect_hardware(force=True)
+    assert hw.nvenc_available is False, "no GPU => NVENC must be off"
+    codec, _ = encoder_for()
+    assert codec == "libx264"
+
+    # Scenario B: real GPU + encoder compiled in => NVENC is used.
+    monkeypatch.setattr(hardware, "_profile", None)
+    monkeypatch.setattr(
+        hardware, "detect_nvidia",
+        lambda: ("NVIDIA GeForce GTX 1650", 4096, True))
+    hw = hardware.detect_hardware(force=True)
+    assert hw.nvenc_available is True
+    codec, _ = encoder_for()
+    assert codec == "h264_nvenc"
+
+    # Scenario C: GPU present but ffmpeg built without NVENC => CPU.
+    monkeypatch.setattr(hardware, "_profile", None)
+    monkeypatch.setattr(hardware, "detect_nvenc", lambda p: False)
+    hw = hardware.detect_hardware(force=True)
+    assert hw.nvenc_available is False
+    codec, _ = encoder_for()
+    assert codec == "libx264"
+
+    # Leave no stale global cache behind for other tests.
+    monkeypatch.setattr(hardware, "_profile", None)
+
+
+def test_convert_recording_falls_back_to_libx264(monkeypatch, tmp_path):
+    """A failing hardware encoder must not block the pipeline."""
+    from shortforge.video import ffmpeg_utils as ffu
+
+    src = tmp_path / "in.webm"
+    src.write_bytes(b"x")
+    dst = tmp_path / "out.mp4"
+
+    calls: list[list[str]] = []
+
+    def fake_run(args, *, timeout=600, check=True):
+        calls.append(list(args))
+        if "-c:v" in args and args[args.index("-c:v") + 1] == "h264_nvenc":
+            raise ffu.FfmpegError("ffmpeg failed (rc=255): nvenc "
+                                  "Operation not permitted")
+        dst.write_bytes(b"ok")
+        class P:
+            returncode = 0
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(ffu, "encoder_for",
+                        lambda force=False: ("h264_nvenc", ["-preset", "p4"]))
+    monkeypatch.setattr(ffu, "run_ffmpeg", fake_run)
+
+    result = ffu.convert_recording(src, dst)
+    assert result == dst
+    assert len(calls) == 2, "hardware attempt + software retry"
+    assert calls[0][calls[0].index("-c:v") + 1] == "h264_nvenc"
+    assert calls[1][calls[1].index("-c:v") + 1] == "libx264"
+    assert dst.read_bytes() == b"ok"
+
+    # libx264 failures are NOT retried (would loop) — they propagate.
+    def always_fail(args, *, timeout=600, check=True):
+        raise ffu.FfmpegError("ffmpeg failed (rc=1): broken build")
+
+    monkeypatch.setattr(ffu, "encoder_for",
+                        lambda force=False: ("libx264", []))
+    monkeypatch.setattr(ffu, "run_ffmpeg", always_fail)
+    with pytest.raises(ffu.FfmpegError, match="broken build"):
+        ffu.convert_recording(src, dst)
+
+
+# ---------------------------------------------------------------------------
 # full edit: recording + voiceover + captions -> final_short.mp4
 # ---------------------------------------------------------------------------
 @requires_ffmpeg

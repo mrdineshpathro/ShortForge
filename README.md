@@ -48,6 +48,9 @@ subscriptions, no YouTube publishing.**
   instructions; credentials are never committed or logged
 - 📦 **Resumable** — 11-state SQLite job machine, atomic slots,
   zero duplicates, no next-day backlog
+- 🎨 **Themes & digest** — `THEME=dark|light|ocean` (+`ACCENT_COLOR`)
+  restyles cards, captions and watermark; opt-in weekly Telegram
+  digest, manual any time with `stats --send`
 
 ---
 
@@ -193,8 +196,9 @@ Doze/wake-lock handling and the device checklist.
   pending-job marker)
 - `shortforge schedule` — show the upload schedule
 - `shortforge history` — recent jobs
-- `shortforge stats [--days N] [--json]` — lifetime metrics: repos,
-  star growth, success rate, cap usage, uploads, Telegram sends
+- `shortforge stats [--days N] [--json] [--send]` — lifetime metrics:
+  repos, star growth, success rate, cap usage, uploads, Telegram
+  sends; `--send` pushes the report to Telegram
 - `shortforge logs [-f]` — scheduler logs
 
 </details>

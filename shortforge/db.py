@@ -710,6 +710,22 @@ class Database:
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------ #
+    # meta key/value (digest claims, one-shot flags — v2.5.0)
+    # ------------------------------------------------------------------ #
+    def meta_get(self, key: str) -> str | None:
+        row = self.connection.execute(
+            "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def meta_set(self, key: str, value: str) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """INSERT INTO meta(key, value) VALUES(?,?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (key, value),
+            )
+
+    # ------------------------------------------------------------------ #
     # stats (shortforge stats — v2.4.0)
     # ------------------------------------------------------------------ #
     def stats(self, since: str | None = None, *,

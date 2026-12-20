@@ -1,0 +1,13 @@
+# ShortForge runtime dependencies (Kali Linux / Python >= 3.10)
+requests>=2.31,<3
+rich>=13.7,<15
+python-dotenv>=1.0,<2
+
+# Browser screen recording of real GitHub pages
+playwright>=1.44,<2
+
+# Offline neural TTS (voice models installed separately via `shortforge setup`)
+piper-tts>=1.2,<2
+
+# Timezone database (usually present on Kali; needed on minimal systems)
+tzdata>=2024.1

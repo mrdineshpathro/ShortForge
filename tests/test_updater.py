@@ -1,0 +1,316 @@
+"""Update mechanism tests (section 17): ed25519, signed manifest,
+version comparison, process lock, and launcher offline commands.
+
+The release signing keypair is generated per-test; nothing depends on the
+production secret.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from shortforge.update import ed25519
+from shortforge.update.manifest import (
+    ManifestError, PINNED_PUBLIC_KEY_B64, parse_manifest, sha256_file,
+    verify_artifact, verify_manifest,
+)
+from shortforge.update.updater import ProcessLock, ReleaseInfo, UpdateError
+from shortforge.update.versions import Version, is_newer
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ROOT / "shortforge_launcher.py"
+
+
+# ---------------------------------------------------------------------------
+# ed25519 (RFC 8032 vectors + roundtrip)
+# ---------------------------------------------------------------------------
+def test_rfc8032_vector_1():
+    sec = bytes.fromhex(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pub = bytes.fromhex(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    msg = b""
+    sig = ed25519.sign(sec, msg)
+    assert sig.hex() == (
+        "e5564300c360ac729086e2cc806e828a"
+        "84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46b"
+        "d25bf5f0595bbe24655141438e7a100b")
+    assert ed25519.verify(pub, msg, sig)
+    assert ed25519.public_key(sec) == pub
+
+
+def test_rfc8032_vector_2():
+    sec = bytes.fromhex(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    pub = bytes.fromhex(
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    msg = bytes.fromhex("72")
+    sig = ed25519.sign(sec, msg)
+    assert sig.hex() == (
+        "92a009a9f0d4cab8720e820b5f642540"
+        "a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c"
+        "387b2eaeb4302aeeb00d291612bb0c00")
+    assert ed25519.verify(pub, msg, sig)
+
+
+def test_keypair_and_signature_roundtrip():
+    sec = ed25519.generate_secret()
+    pub = ed25519.public_key(sec)
+    msg = b"ShortForge release payload"
+    sig = ed25519.sign(sec, msg)
+    assert ed25519.verify(pub, msg, sig)
+    # tampered message fails
+    assert not ed25519.verify(pub, msg + b"x", sig)
+    # tampered signature fails
+    bad = bytearray(sig)
+    bad[0] ^= 0xFF
+    assert not ed25519.verify(pub, msg, bytes(bad))
+    # wrong key fails
+    other = ed25519.public_key(ed25519.generate_secret())
+    assert not ed25519.verify(other, msg, sig)
+
+
+def test_keypair_b64_helpers():
+    sec_b64, pub_b64 = ed25519.keypair_b64()
+    sec = base64.b64decode(sec_b64)
+    pub = base64.b64decode(pub_b64)
+    assert ed25519.public_key(sec) == pub
+    sig = ed25519.sign(sec, b"x")
+    assert ed25519.verify(pub, b"x", sig)
+
+
+def test_verify_rejects_bad_lengths():
+    assert ed25519.verify(b"short", b"m", b"s" * 64) is False
+    assert ed25519.verify(b"p" * 32, b"m", b"short") is False
+
+
+# ---------------------------------------------------------------------------
+# signed manifest verification (real format: JSON + detached signature)
+# ---------------------------------------------------------------------------
+def make_manifest(version="2.1.0", artifact="shortforge-2.1.0.tar.gz",
+                  digest=None):
+    return json.dumps({
+        "version": version,
+        "artifact": artifact,
+        "sha256": digest or ("ab" * 32),
+        "created_at": "2026-12-20T00:00:00Z",
+        "notes": "test notes",
+    }, indent=2, sort_keys=True).encode("utf-8")
+
+
+def sign_manifest(manifest_bytes: bytes, secret: bytes) -> str:
+    sig = ed25519.sign(secret, manifest_bytes)
+    return base64.b64encode(sig).decode()
+
+
+def test_parse_manifest_requires_keys():
+    with pytest.raises(ManifestError, match="version"):
+        parse_manifest(b'{"artifact": "a", "sha256": "x"}')
+    with pytest.raises(ManifestError, match="artifact"):
+        parse_manifest(b'{"version": "1", "sha256": "x"}')
+    with pytest.raises(ManifestError, match="sha256"):
+        parse_manifest(b'{"version": "1", "artifact": "a"}')
+    with pytest.raises(ManifestError, match="JSON"):
+        parse_manifest(b"not json at all")
+
+
+def test_verify_manifest_accepts_good_signature():
+    sec = ed25519.generate_secret()
+    pub = base64.b64encode(ed25519.public_key(sec)).decode()
+    mb = make_manifest()
+    parsed = verify_manifest(mb, sign_manifest(mb, sec),
+                             public_key_b64=pub)
+    assert parsed["version"] == "2.1.0"
+    assert parsed["artifact"] == "shortforge-2.1.0.tar.gz"
+
+
+def test_verify_manifest_rejects_wrong_key():
+    sec = ed25519.generate_secret()
+    other = base64.b64encode(ed25519.public_key(
+        ed25519.generate_secret())).decode()
+    mb = make_manifest()
+    with pytest.raises(ManifestError, match="FAILED"):
+        verify_manifest(mb, sign_manifest(mb, sec),
+                        public_key_b64=other)
+
+
+def test_verify_manifest_rejects_tampered_bytes():
+    sec = ed25519.generate_secret()
+    pub = base64.b64encode(ed25519.public_key(sec)).decode()
+    mb = make_manifest()
+    sig = sign_manifest(mb, sec)
+    tampered = mb.replace(b"2.1.0", b"9.9.9")
+    with pytest.raises(ManifestError, match="FAILED"):
+        verify_manifest(tampered, sig, public_key_b64=pub)
+
+
+def test_verify_manifest_rejects_garbage_signature():
+    sec = ed25519.generate_secret()
+    pub = base64.b64encode(ed25519.public_key(sec)).decode()
+    with pytest.raises(ManifestError, match="base64"):
+        verify_manifest(make_manifest(), "!!!not-base64!!!",
+                        public_key_b64=pub)
+
+
+def test_pinned_key_is_valid_base64_32_bytes():
+    raw = base64.b64decode(PINNED_PUBLIC_KEY_B64)
+    assert len(raw) == 32
+
+
+def test_verify_artifact_digest(tmp_path):
+    f = tmp_path / "a.tar.gz"
+    f.write_bytes(b"payload")
+    good = sha256_file(f)
+    verify_artifact(f, good)          # matching digest: no raise
+    verify_artifact(f, good.upper())  # case-insensitive
+    with pytest.raises(ManifestError, match="mismatch"):
+        verify_artifact(f, "0" * 64)
+
+
+def test_sha256_file_is_chunked_digest(tmp_path):
+    import hashlib
+    f = tmp_path / "big.bin"
+    data = b"x" * (3 * 1024 * 1024 + 17)
+    f.write_bytes(data)
+    assert sha256_file(f) == hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# version comparison
+# ---------------------------------------------------------------------------
+def test_release_versions_are_ordered():
+    assert is_newer("2.1.0", "2.0.0")
+    assert is_newer("2.0.1", "2.0.0")
+    assert not is_newer("2.0.0", "2.0.0")
+    assert not is_newer("1.9.9", "2.0.0")
+    assert is_newer("10.0.0", "9.9.9")
+    assert is_newer("v2.1.0", "2.0.0")
+
+
+def test_prereleases_never_update():
+    assert not is_newer("2.1.0-beta1", "2.0.0")
+    assert not is_newer("2.1.0-rc1", "2.1.0")
+    # stable beats prerelease baseline
+    assert is_newer("2.1.0", "2.0.0-rc1")
+
+
+def test_invalid_versions_are_ignored():
+    assert not is_newer("not-a-version", "2.0.0")
+    assert not is_newer("2.0.0", "garbage")
+    with pytest.raises(ValueError):
+        Version.parse("nope")
+
+
+def test_version_parse_and_str():
+    v = Version.parse("v2.3.4-beta.1")
+    assert (v.major, v.minor, v.patch) == (2, 3, 4)
+    assert v.is_prerelease
+    assert str(v) == "2.3.4-beta.1"
+    assert not Version.parse("2.3.4").is_prerelease
+
+
+# ---------------------------------------------------------------------------
+# process lock (shared by launcher and CLI)
+# ---------------------------------------------------------------------------
+def test_process_lock_exclusive(tmp_path):
+    lock_path = tmp_path / "shortforge.lock"
+    l1 = ProcessLock(lock_path)
+    assert l1.acquire() is True
+    l2 = ProcessLock(lock_path)
+    assert l2.acquire() is False, "second acquire must fail"
+    l1.release()
+    assert l2.acquire() is True
+    l2.release()
+
+
+def test_process_lock_context_manager(tmp_path):
+    lock_path = tmp_path / "l.lock"
+    with ProcessLock(lock_path):
+        other = ProcessLock(lock_path)
+        assert other.acquire() is False
+    assert other.acquire() is True
+    other.release()
+
+
+def test_process_lock_contention_raises(tmp_path):
+    lock_path = tmp_path / "l2.lock"
+    holder = ProcessLock(lock_path)
+    assert holder.acquire()
+    with pytest.raises(UpdateError, match="lock"):
+        with ProcessLock(lock_path):
+            pass
+    holder.release()
+
+
+def test_release_info_is_a_dataclass():
+    rel = ReleaseInfo(version="2.1.0", manifest_url="m",
+                      signature_url="s", artifact_url="a", notes="n")
+    assert rel.version == "2.1.0"
+    assert rel.notes == "n"
+
+
+# ---------------------------------------------------------------------------
+# launcher offline commands (section 17.7)
+# ---------------------------------------------------------------------------
+def run_launcher(*args, env_extra=None):
+    env = dict(**{k: v for k, v in __import__("os").environ.items()})
+    env["SHORTFORGE_HOME"] = str(Path(__file__).parent / "_launcher_home")
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run([sys.executable, str(LAUNCHER), *args],
+                          capture_output=True, text=True, timeout=60,
+                          env=env)
+
+
+def test_launcher_help_is_offline_and_clear():
+    proc = run_launcher("help")
+    assert proc.returncode == 0
+    assert "ShortForge Launcher" in proc.stdout
+    assert "update-before-start" in proc.stdout
+    assert "Offline commands" in proc.stdout
+    assert "github.com/mrdineshpathro" in proc.stdout
+
+
+def test_launcher_help_flag_also_works():
+    proc = run_launcher("--help")
+    assert proc.returncode == 0
+    assert "ShortForge Launcher" in proc.stdout
+
+
+def test_launcher_version_offline():
+    proc = run_launcher("version")
+    assert proc.returncode == 0
+    assert "launcher:" in proc.stdout
+    assert "app:" in proc.stdout
+    # reads the checkout's real version
+    assert "2.0.0" in proc.stdout
+
+
+def test_launcher_rejects_unknown_command():
+    proc = run_launcher("frobnicate")
+    assert proc.returncode != 0
+    assert "invalid choice" in proc.stderr
+
+
+def test_launcher_handoff_guard_runs_cli():
+    """With the handoff env set, launcher must not loop on updates."""
+    proc = run_launcher("history", env_extra={
+        "SHORTFORGE_LAUNCHER_HANDOFF": "1",
+        "SHORTFORGE_UPDATE_CHECKED": "1",
+    })
+    # history runs the CLI (may fail on missing env, but not exit 76)
+    assert proc.returncode != 76
+
+
+def test_launcher_bare_invocation_shows_help():
+    proc = run_launcher()
+    assert proc.returncode == 0
+    assert "ShortForge Launcher" in proc.stdout

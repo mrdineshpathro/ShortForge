@@ -1,0 +1,16 @@
+[Unit]
+Description=ShortForge scheduler tick (every 5 minutes, Asia/Kolkata day)
+Documentation=https://github.com/mrdineshpathro/ShortForge
+
+[Timer]
+# The scheduler decides what is due (prepare 45 min early, deliver at
+# 12:00/15:00/18:00 Asia/Kolkata, boot catch-up, close missed slots).
+# Frequent ticks make boot catch-up and downtime recovery immediate.
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+Persistent=true
+Unit=shortforge.service
+
+[Install]
+WantedBy=timers.target

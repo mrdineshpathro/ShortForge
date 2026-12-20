@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shortforge"
+version = "2.0.0"
+description = "Fully automated YouTube Shorts pipeline: GitHub discovery -> local Ollama analysis -> Piper TTS -> FFmpeg edit -> Telegram delivery."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Dinesh Pathro" }]
+keywords = ["youtube-shorts", "automation", "ollama", "piper", "ffmpeg"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
+dependencies = [
+    "requests>=2.31,<3",
+    "rich>=13.7,<15",
+    "python-dotenv>=1.0,<2",
+    "playwright>=1.44,<2",
+    "piper-tts>=1.2,<2",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+    "pytest-cov>=5.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/mrdineshpathro/ShortForge"
+Repository = "https://github.com/mrdineshpathro/ShortForge"
+Issues = "https://github.com/mrdineshpathro/ShortForge/issues"
+
+[project.scripts]
+shortforge = "shortforge.cli:main"
+
+[tool.setuptools]
+include-package-data = true
+packages = [
+    "shortforge",
+    "shortforge.github",
+    "shortforge.ai",
+    "shortforge.tts",
+    "shortforge.capture",
+    "shortforge.video",
+    "shortforge.delivery",
+    "shortforge.scheduler",
+    "shortforge.update",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

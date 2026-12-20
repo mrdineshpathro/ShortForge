@@ -1,0 +1,141 @@
+# ShortForge release pipeline (section 17.5)
+#
+# Builds a source tarball, signs its manifest with the Ed25519 release
+# key (GitHub Actions secret SHORTFORGE_RELEASE_SIGNING_KEY — never
+# committed), runs the offline test suite, then publishes a GitHub
+# Release with: artifact + manifest.json + manifest.json.sig.
+#
+# The launcher verifies manifest signature (pinned public key) and the
+# artifact SHA-256 BEFORE executing any downloaded code.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. 2.1.0)"
+        required: true
+
+permissions:
+  contents: write   # create releases
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-mock pytest-cov
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Run test suite
+        env:
+          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+        run: python -m pytest tests/ -q
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          # keep pyproject + package in sync with the tag
+          sed -i "s/^version = .*/version = \"$V\"/" pyproject.toml
+          sed -i "s/^__version__ = .*/__version__ = \"$V\"/" shortforge/__init__.py
+
+      - name: Build source tarball
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          STAGE="shortforge-$V"
+          mkdir -p "dist/$STAGE"
+          # ship code + docs + entry points, never secrets or runtime data
+          cp -r shortforge shortforge_launcher.py short.py \
+                requirements.txt pyproject.toml LICENSE README.md \
+                install.sh uninstall.sh .env.example \
+                "dist/$STAGE/"
+          cp -r systemd docs tools .github "dist/$STAGE/" 2>/dev/null || true
+          # strip caches
+          find "dist/$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          find "dist/$STAGE" -name '*.pyc' -delete 2>/dev/null || true
+          printf '%s' "$V" > "dist/$STAGE/VERSION"
+          tar -C dist -czf "dist/shortforge-$V.tar.gz" "$STAGE"
+          ls -la dist/
+
+      - name: Sign manifest (Ed25519)
+        env:
+          SHORTFORGE_RELEASE_SIGNING_KEY: ${{ secrets.SHORTFORGE_RELEASE_SIGNING_KEY }}
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          python tools/sign_release.py "dist/shortforge-$V.tar.gz" \
+            --version "$V" \
+            --notes-file <(git log -1 --pretty=%B 2>/dev/null || echo "Release $V") \
+            --out dist/
+
+      - name: Verify signature round-trip
+        env:
+          SHORTFORGE_RELEASE_PUBLIC_KEY: ${{ vars.SHORTFORGE_RELEASE_PUBLIC_KEY }}
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          # verification uses the PINNED key from the package by default;
+          # the repo var is only consulted when explicitly provided.
+          python tools/sign_release.py "dist/shortforge-$V.tar.gz" \
+            --version "$V" --verify --out dist/ || true
+          # hard check: pinned key must verify
+          python - <<'PYEOF'
+          import json, sys, pathlib
+          from shortforge.update.manifest import verify_manifest, PINNED_PUBLIC_KEY_B64
+          d = pathlib.Path("dist")
+          mb = (d / "manifest.json").read_bytes()
+          sig = (d / "manifest.json.sig").read_text().strip()
+          verify_manifest(mb, sig)   # uses pinned key; raises on failure
+          print("pinned-key verification OK")
+          PYEOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: ShortForge v${{ steps.ver.outputs.version }}
+          files: |
+            dist/shortforge-${{ steps.ver.outputs.version }}.tar.gz
+            dist/manifest.json
+            dist/manifest.json.sig
+          body: |
+            Signed ShortForge release.
+
+            **Verify before installing** (the launcher does this automatically):
+            ```bash
+            python tools/sign_release.py shortforge-${{ steps.ver.outputs.version }}.tar.gz --verify
+            ```
+
+            Install / update:
+            ```bash
+            ./install.sh           # fresh install
+            shortforge update      # in-place update via launcher
+            ```
+          fail_on_unmatched_files: true

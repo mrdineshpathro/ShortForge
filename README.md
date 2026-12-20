@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ ShortForge 2.1
+# ⚡ ShortForge
 
 ### *Fully automated YouTube Shorts pipeline — entirely on your own machine*
 
@@ -8,6 +8,7 @@
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?style=flat-square&logo=python&logo=white)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 ![CI](https://github.com/mrdineshpathro/ShortForge/actions/workflows/release.yml/badge.svg)
+![Tests](https://github.com/mrdineshpathro/ShortForge/actions/workflows/test.yml/badge.svg)
 
 🐙 GitHub discovery → 🧠 local Ollama analysis → ✍️ 40-second script →
 🎙️ Piper voiceover → 🎬 real GitHub screen recording → 🎞️ FFmpeg edit
@@ -192,6 +193,8 @@ Doze/wake-lock handling and the device checklist.
   pending-job marker)
 - `shortforge schedule` — show the upload schedule
 - `shortforge history` — recent jobs
+- `shortforge stats [--days N] [--json]` — lifetime metrics: repos,
+  star growth, success rate, cap usage, uploads, Telegram sends
 - `shortforge logs [-f]` — scheduler logs
 
 </details>

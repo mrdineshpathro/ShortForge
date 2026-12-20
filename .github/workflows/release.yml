@@ -112,12 +112,25 @@ jobs:
       - name: Sign manifest (Ed25519)
         env:
           SHORTFORGE_RELEASE_SIGNING_KEY: ${{ secrets.SHORTFORGE_RELEASE_SIGNING_KEY }}
+        shell: bash
         run: |
+          set +e
           V="${{ steps.ver.outputs.version }}"
           python tools/sign_release.py "dist/shortforge-$V.tar.gz" \
             --version "$V" \
             --notes-file <(git log -1 --pretty=%B 2>/dev/null || echo "Release $V") \
-            --out dist/
+            --out dist/ 2>&1 | tee sign-out.txt
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            if [ -z "${SHORTFORGE_RELEASE_SIGNING_KEY}" ]; then
+              echo "::error title=signing secret missing::The GitHub Actions secret SHORTFORGE_RELEASE_SIGNING_KEY is not set (or is empty). Generate a keypair with 'python -c \"from shortforge.update import ed25519; s,p=ed25519.keypair_b64(); print(s); print(p)\"', store the secret via Settings -> Secrets and variables -> Actions, and ensure the public half matches the pinned key in shortforge/update/manifest.py."
+            else
+              err=$(cat sign-out.txt | awk '{printf "%s%%0A", $0}')
+              echo "::error title=sign failed (exit $rc)::${err}"
+            fi
+            exit "$rc"
+          fi
 
       - name: Verify signature round-trip
         env:

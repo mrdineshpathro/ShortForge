@@ -13,6 +13,35 @@ redacted automatically — never paste a raw token into an issue.
 
 ---
 
+## `cannot load application (No module named 'dotenv')`
+
+**Cause:** the `shortforge` command (or `shortforge_launcher.py`
+directly) ran under **system python3**, which does not have the
+application's dependencies — they live in the project `.venv`. Typical
+after cloning without installing, or with an old launcher shim.
+
+**Fix:**
+
+```bash
+cd ShortForge
+./install.sh        # creates .venv, installs deps, regenerates the shim
+shortforge setup
+```
+
+`./install.sh` is idempotent — re-running it is always safe. If you
+invoke the launcher by hand, use the venv interpreter:
+
+```bash
+.venv/bin/python shortforge_launcher.py setup
+```
+
+The launcher itself now falls back to `.venv` automatically (with a
+warning that the update check was skipped for that one run); shims and
+systemd units created by `install.sh` run the launcher **under** the
+venv so update-before-start always applies.
+
+---
+
 ## Ollama (analysis / script / SEO)
 
 **Symptom:** `test-ollama` fails, jobs fail at ANALYZING with

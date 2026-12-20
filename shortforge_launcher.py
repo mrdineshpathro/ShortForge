@@ -230,6 +230,19 @@ def _clear_pending(home: Path) -> None:
         pass
 
 
+def _clear_pending_if_same(home: Path, argv: list[str]) -> None:
+    """Drop the marker when the job that previously pended now succeeded."""
+    marker = home / PENDING_MARKER
+    if not marker.exists():
+        return
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return
+    if data.get("argv") == argv:
+        _clear_pending(home)
+
+
 def _current_app() -> tuple[Path | None, Path | None]:
     """Resolve (release_dir, python) for the active release, if any."""
     home = _sf_home()
@@ -259,6 +272,8 @@ def _run_in_place(argv: list[str]) -> int:
         cwd=str(os.environ.get("SHORTFORGE_ORIG_CWD", str(LAUNCHER_DIR))),
         env=env,
     )
+    if code == 0:
+        _clear_pending_if_same(_sf_home(), argv)
     return code
 
 
@@ -337,11 +352,30 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load_config()
             updater = Updater(cfg, home=home)
         except Exception as exc:  # noqa: BLE001 - app modules unusable
-            if is_job and not update_check_only:
+            # The launcher's own interpreter (system python3 behind a
+            # bare shebang) may lack the application's third-party deps
+            # even though the project venv has them — the classic
+            # "No module named 'dotenv'" on first run. Run the app via
+            # the venv instead of blocking the job. Hosted entry points
+            # (shim, systemd) run the launcher UNDER the venv, so the
+            # full update-before-start check still applies there.
+            venv_py = LAUNCHER_DIR / ".venv" / "bin" / "python"
+            if venv_py.exists():
+                if is_job and not update_check_only:
+                    print(
+                        f"shortforge: launcher environment incomplete "
+                        f"({exc}); running via .venv "
+                        "(update check skipped this run).",
+                        file=sys.stderr,
+                    )
+                return _run_in_place(argv)
+            if is_job:
                 _mark_pending(home, argv, f"cannot load app: {exc}")
                 print(
                     f"shortforge: cannot load application ({exc}); "
-                    "job left pending.",
+                    "job left pending.\n"
+                    "  Fix: run ./install.sh to create .venv and "
+                    "install dependencies, then retry.",
                     file=sys.stderr,
                 )
                 return EXIT_PENDING

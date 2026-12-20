@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -314,3 +316,67 @@ def test_launcher_bare_invocation_shows_help():
     proc = run_launcher()
     assert proc.returncode == 0
     assert "ShortForge Launcher" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# launcher must survive an interpreter WITHOUT the app's dependencies
+# (system python3 behind a bare shebang — the "No module named 'dotenv'"
+# failure mode reported on first run)
+# ---------------------------------------------------------------------------
+def _make_bare_python(tmp_path: Path) -> Path:
+    """Stdlib-only interpreter: no third-party packages visible."""
+    venv = tmp_path / "bare-venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+        check=True, capture_output=True, timeout=120,
+    )
+    return venv / "bin" / "python"
+
+
+def _bare_env(tmp_path: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["SHORTFORGE_HOME"] = str(tmp_path / "home")
+    env["SHORTFORGE_ENV_FILE"] = str(tmp_path / "no.env")
+    # never inherit a handoff/update state from the test runner
+    env.pop("SHORTFORGE_LAUNCHER_HANDOFF", None)
+    env.pop("SHORTFORGE_UPDATE_CHECKED", None)
+    (tmp_path / "home").mkdir(exist_ok=True)
+    return env
+
+
+def test_launcher_falls_back_to_project_venv(tmp_path):
+    """Bare interpreter + project .venv => job runs via venv, not pended."""
+    bare = _make_bare_python(tmp_path)
+    # sanity: the bare interpreter really cannot see app dependencies
+    probe = subprocess.run([str(bare), "-c", "import dotenv"],
+                           capture_output=True)
+    assert probe.returncode != 0, "bare venv must not see site-packages"
+
+    proc = subprocess.run(
+        [str(bare), str(LAUNCHER), "clean"],
+        capture_output=True, text=True, timeout=120,
+        env=_bare_env(tmp_path), cwd=str(ROOT),
+    )
+    assert proc.returncode != 75, (
+        f"job must not be pended when .venv exists:\n{proc.stderr}")
+    assert "running via .venv" in proc.stderr, proc.stderr
+    assert not (tmp_path / "home" / "pending-job.json").exists()
+    # and the command itself succeeded through the venv
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_launcher_pends_with_install_hint_when_no_venv(tmp_path):
+    """No project venv + bare interpreter => pending + actionable hint."""
+    isolated = tmp_path / "checkout"
+    isolated.mkdir()
+    shutil.copy(LAUNCHER, isolated / "shortforge_launcher.py")
+    bare = _make_bare_python(tmp_path)
+
+    proc = subprocess.run(
+        [str(bare), str(isolated / "shortforge_launcher.py"), "clean"],
+        capture_output=True, text=True, timeout=120,
+        env=_bare_env(tmp_path), cwd=str(isolated),
+    )
+    assert proc.returncode == 75, proc.stderr
+    assert "install.sh" in proc.stderr, proc.stderr
+    assert (tmp_path / "home" / "pending-job.json").exists()

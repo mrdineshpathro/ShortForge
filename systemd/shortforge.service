@@ -1,0 +1,21 @@
+[Unit]
+Description=ShortForge 24/7 YouTube Shorts scheduler (update-before-start)
+Documentation=https://github.com/mrdineshpathro/ShortForge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# @REPO_DIR@ is substituted by install.sh
+ExecStart=@REPO_DIR@/shortforge_launcher.py run
+# Stable launcher owns the process lock; never kill mid-render.
+TimeoutStartSec=infinity
+KillMode=process
+Nice=10
+# Credentials live in the repo .env (mode 600); never pass them here.
+Environment=SHORTFORGE_ENV_FILE=@REPO_DIR@/.env
+# Recover from transient failures without spamming.
+Restart=no
+
+[Install]
+WantedBy=default.target

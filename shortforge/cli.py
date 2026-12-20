@@ -1,0 +1,1205 @@
+"""ShortForge command-line interface (section 15).
+
+Rich-powered terminal UI with progress bars, status indicators and
+useful errors. All job commands acquire the shared process lock and
+run behind the stable launcher's update gate when invoked through it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn,
+    TimeElapsedColumn,
+)
+from rich.table import Table
+from rich.text import Text
+
+from . import __version__
+from .config import Config, ConfigError, load_config, load_env_file
+from .logging_setup import setup_logging
+
+console = Console()
+log = logging.getLogger("shortforge.cli")
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_PENDING = 75
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+def _cfg(*, require_env: bool = False) -> Config:
+    try:
+        return load_config(require_env_file=require_env)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/] {exc}")
+        raise SystemExit(EXIT_ERROR) from exc
+
+
+def _progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        TimeElapsedColumn(),
+        console=console,
+        transient=True,
+    )
+
+
+def _msg(text: str, style: str = "") -> None:
+    console.print(f"[{style}]{text}[/]" if style else text)
+
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+def cmd_setup(args: argparse.Namespace) -> int:
+    """First-run setup: .env, directories, database, dependencies."""
+    show_banner_if_tty()
+    root = Path(__file__).resolve().parent.parent
+    env_path = root / ".env"
+    example = root / ".env.example"
+
+    if not env_path.exists():
+        if example.exists():
+            shutil.copy(example, env_path)
+            try:
+                env_path.chmod(0o600)
+            except OSError:
+                pass
+            _msg("Created .env from .env.example (permissions 600).",
+                 "yellow")
+        else:
+            env_path.write_text("", encoding="utf-8")
+            env_path.chmod(0o600)
+
+    cfg = _cfg()
+
+    table = Table(title="ShortForge setup", border_style="blue")
+    table.add_column("Check")
+    table.add_column("Result")
+    ok = True
+
+    def row(name: str, good: bool, detail: str = "") -> None:
+        nonlocal ok
+        table.add_row(name,
+                      f"[green]OK[/]" if good else f"[red]{detail or 'FAIL'}[/]")
+        if not good:
+            ok = False
+
+    row(".env file", env_path.exists())
+    row("Output directory", cfg.output_dir.exists(), "cannot create")
+    row("Log directory", cfg.log_dir.exists(), "cannot create")
+
+    from .db import Database
+    try:
+        Database(cfg.db_path)
+        row("SQLite database", True)
+    except Exception as exc:  # noqa: BLE001
+        row("SQLite database", False, str(exc))
+
+    from .hardware import detect_hardware
+    hw = detect_hardware(cfg)
+    row("ffmpeg", bool(hw.ffmpeg_path),
+        "install: sudo apt install ffmpeg")
+    row("ffprobe", bool(hw.ffprobe_path),
+        "install: sudo apt install ffmpeg")
+    row("Encoder", True, "")
+    table.add_row("Encoder selection", f"[cyan]{hw.encoder[1]}[/]")
+    row("RAM", True, "")
+    table.add_row(
+        "Memory profile",
+        f"[cyan]{hw.ram_total_mb} MB total"
+        + (" (low-memory mode)" if hw.low_memory else "") + "[/]",
+    )
+
+    try:
+        from .ai.ollama import OllamaClient
+        oc = OllamaClient(cfg)
+        if oc.ping():
+            try:
+                oc.ensure_ready()
+                row("Ollama", True)
+            except Exception as exc:  # noqa: BLE001
+                row("Ollama", False, str(exc).splitlines()[0])
+        else:
+            row("Ollama", False, "not running (start ollama service)")
+            ok = ok or True   # not fatal for setup itself
+    except Exception as exc:  # noqa: BLE001
+        row("Ollama", False, str(exc)[:80])
+
+    try:
+        from .tts.piper_voice import PiperVoice
+        pv = PiperVoice(cfg)
+        row("Piper TTS", pv.available,
+            "pip install piper-tts + voice model" if not pv.available else "")
+    except Exception as exc:  # noqa: BLE001
+        row("Piper TTS", False, str(exc)[:80])
+
+    try:
+        from .capture.recorder import GitHubRecorder
+        avail, msg = GitHubRecorder.available()
+        row("Playwright", avail,
+            msg.splitlines()[0] if not avail else "")
+    except Exception as exc:  # noqa: BLE001
+        row("Playwright", False, str(exc)[:80])
+
+    console.print(table)
+    if cfg.telegram_bot_token and cfg.telegram_chat_id:
+        _msg("Telegram credentials present. Verify with: "
+             "shortforge test-telegram", "green")
+    else:
+        _msg("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env "
+             "(see .env.example).", "yellow")
+
+    _msg("Setup complete. Next: shortforge doctor", "bold green")
+    return EXIT_OK
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Deep health check — works offline for local components."""
+    cfg = _cfg()
+    table = Table(title=f"ShortForge doctor (v{__version__})",
+                  border_style="blue")
+    table.add_column("Component")
+    table.add_column("Status")
+    table.add_column("Detail")
+    failures = 0
+
+    def add(name: str, status: str, detail: str = "", bad: bool = False):
+        nonlocal failures
+        color = "red" if bad else "green"
+        table.add_row(name, f"[{color}]{status}[/]", detail)
+        if bad:
+            failures += 1
+
+    # Python
+    py_ok = sys.version_info >= (3, 10)
+    add("Python", "OK" if py_ok else "FAIL",
+        sys.version.split()[0], bad=not py_ok)
+
+    # ffmpeg / ffprobe / encoder
+    from .hardware import detect_hardware
+    hw = detect_hardware(cfg, force=True)
+    add("ffmpeg", "OK" if hw.ffmpeg_path else "MISSING",
+        hw.ffmpeg_path or "sudo apt install ffmpeg",
+        bad=not hw.ffmpeg_path)
+    add("ffprobe", "OK" if hw.ffprobe_path else "MISSING",
+        hw.ffprobe_path or "sudo apt install ffmpeg",
+        bad=not hw.ffprobe_path)
+    add("Encoder", hw.encoder[1], "", bad=False)
+    add("GPU", hw.gpu_name or "none (CPU mode)",
+        f"{hw.gpu_vram_mb} MB VRAM" if hw.has_nvidia else "")
+
+    # disk
+    from .hardware import disk_free_gb
+    free = disk_free_gb(cfg.output_dir)
+    add("Disk space", f"{free:.1f} GB",
+        "low (<2 GB)" if free < 2 else "", bad=free < 2)
+
+    # database
+    from .db import Database
+    try:
+        db = Database(cfg.db_path)
+        n = len(db.all_jobs())
+        add("SQLite", "OK", f"{n} job(s) in {cfg.db_path.name}")
+        db.close()
+    except Exception as exc:  # noqa: BLE001
+        add("SQLite", "FAIL", str(exc)[:100], bad=True)
+
+    # Ollama
+    try:
+        from .ai.ollama import OllamaClient, OllamaError
+        oc = OllamaClient(cfg)
+        oc.ensure_ready()
+        add("Ollama", "OK", f"model {cfg.ollama_model}")
+    except Exception as exc:  # noqa: BLE001
+        add("Ollama", "FAIL", str(exc).splitlines()[0][:110], bad=True)
+
+    # Piper
+    try:
+        from .tts.piper_voice import PiperVoice
+        pv = PiperVoice(cfg)
+        add("Piper TTS", "OK" if pv.available else "FAIL",
+            Path(pv.voice).name if pv.available else "voice model missing",
+            bad=not pv.available)
+    except Exception as exc:  # noqa: BLE001
+        add("Piper TTS", "FAIL", str(exc)[:100], bad=True)
+
+    # Playwright
+    try:
+        from .capture.recorder import GitHubRecorder
+        avail, msg = GitHubRecorder.available()
+        add("Playwright", "OK" if avail else "FAIL",
+            "" if avail else msg.splitlines()[0], bad=not avail)
+    except Exception as exc:  # noqa: BLE001
+        add("Playwright", "FAIL", str(exc)[:100], bad=True)
+
+    # Telegram config presence (live check only with --online)
+    if cfg.telegram_bot_token and cfg.telegram_chat_id:
+        add("Telegram config", "OK", "token + chat id set")
+        if getattr(args, "online", False):
+            try:
+                from .delivery.telegram import TelegramClient
+                info = TelegramClient(cfg).validate_setup()
+                add("Telegram live", "OK",
+                    f"@{info['bot']} -> {info['chat_title'] or info['chat_id']}")
+            except Exception as exc:  # noqa: BLE001
+                add("Telegram live", "FAIL", str(exc)[:110], bad=True)
+    else:
+        add("Telegram config", "MISSING",
+            "set TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID", bad=True)
+
+    # update source
+    if cfg.update_repo:
+        add("Update source", "OK", cfg.update_repo)
+    else:
+        add("Update source", "OFF", "updates disabled")
+
+    console.print(table)
+    if failures:
+        _msg(f"{failures} problem(s) found. See docs/TROUBLESHOOTING.md.",
+             "red")
+        return EXIT_ERROR
+    _msg("All checks passed.", "bold green")
+    return EXIT_OK
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    """Run discovery and show the ranked candidates."""
+    cfg = _cfg()
+    from .db import Database
+    from .github.client import GitHubClient
+    from .github.discovery import RepositoryDiscovery, resolve_category
+    from .github.ranking import rank_candidates
+
+    db = Database(cfg.db_path)
+    client = GitHubClient(cfg)
+    discovery = RepositoryDiscovery(
+        cfg, client, is_processed=lambda gid: db.is_processed(gid),
+    )
+
+    with _progress() as progress:
+        task = progress.add_task("Discovering repositories…", total=None)
+        result = discovery.discover(
+            category=resolve_category(args.category),
+            min_stars=args.min_stars,
+            max_stars=args.max_stars,
+        )
+        progress.update(task, description=f"{len(result.candidates)} candidate(s)")
+
+    if result.is_empty:
+        _msg("No eligible repositories found. Check GitHub connectivity "
+             "or widen --max-stars / REPO_AGE_DAYS.", "red")
+        for err in result.errors[:3]:
+            _msg(f"  {err}", "dim")
+        return EXIT_ERROR
+
+    discovery.discover_with_readme(result, check_top=8)
+    ranked = rank_candidates(result.candidates, growth_lookup=db.star_growth)
+
+    table = Table(title=f"Discovery ({cfg.discovery_mode} mode, "
+                        f"{result.age_days_used}d window)",
+                  border_style="green")
+    table.add_column("#", style="dim")
+    table.add_column("Repository")
+    table.add_column("Stars", justify="right")
+    table.add_column("Age", style="dim")
+    table.add_column("Score", justify="right", style="cyan")
+    table.add_column("Why", style="dim")
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    for i, c in enumerate(ranked[:15], 1):
+        try:
+            created = datetime.fromisoformat(c.created_at.replace("Z", "+00:00"))
+            age = f"{(now - created).days}d"
+        except (ValueError, AttributeError):
+            age = "?"
+        top_reasons = sorted(
+            ((k, v) for k, v in c.score_breakdown.items() if k != "star_prior"),
+            key=lambda kv: -kv[1],
+        )[:2]
+        why = ", ".join(f"{k}={v:.2f}" for k, v in top_reasons)
+        table.add_row(str(i), c.full_name, str(c.stars), age,
+                      f"{c.score:.3f}", why)
+    console.print(table)
+
+    if args.json:
+        payload = [c.to_dict() for c in ranked]
+        console.print_json(json.dumps(payload))
+    return EXIT_OK
+
+
+def _select_and_reserve(cfg: Config, db, args) -> int | None:
+    """Discovery -> ranking -> atomic slot reservation. Returns job id."""
+    from .github.client import GitHubClient
+    from .github.discovery import RepositoryDiscovery, resolve_category
+    from .github.ranking import rank_candidates
+    from .scheduler.clock import SystemClock
+    from .scheduler.slots import SlotManager
+
+    clock = SystemClock(cfg.tz)
+    slots = SlotManager(cfg, db, clock)
+    slots.ensure_today()
+    today = slots.local_date
+
+    open_slots = [
+        s for s in db.slots_for_day(today) if s["state"] == "open"
+    ]
+    if not open_slots:
+        _msg(f"All slots for {today} are already filled.", "yellow")
+        return None
+    if db.confirmed_uploads_today(today) >= cfg.daily_video_limit:
+        _msg("Daily video limit already reached.", "yellow")
+        return None
+
+    client = GitHubClient(cfg)
+    discovery = RepositoryDiscovery(
+        cfg, client, is_processed=lambda gid: db.is_processed(gid),
+    )
+
+    if args.url:
+        full_name = args.url.rstrip("/").split("github.com/")[-1]
+        raw = client.get_repo(full_name)
+        from .pipeline import Pipeline
+        cand = Pipeline._candidate_from_api(raw)
+        if db.is_processed(cand.github_id) and not args.force:
+            _msg(f"{full_name} already processed — use --force to redo.",
+                 "yellow")
+            return None
+        db.upsert_repository(cand.to_dict(),
+                             discovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        candidate = cand
+    else:
+        with _progress() as progress:
+            progress.add_task("Discovering repositories…", total=None)
+            result = discovery.discover(
+                category=resolve_category(args.category),
+                min_stars=args.min_stars,
+                max_stars=args.max_stars,
+            )
+        if result.is_empty:
+            _msg("No eligible repositories found.", "red")
+            return None
+        discovery.discover_with_readme(result, check_top=6)
+        ranked = rank_candidates(result.candidates,
+                                 growth_lookup=db.star_growth)
+        # Persist observations for future growth calculations
+        for c in result.candidates:
+            db.upsert_repository(c.to_dict(),
+                                 discovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        candidate = ranked[0]
+
+    slot_no = int(open_slots[0]["slot_no"])
+    job_id = slots.reserve(slot_no, candidate.github_id,
+                           candidate.full_name, force=args.force)
+    if job_id is None:
+        _msg("Could not reserve slot (duplicate or race).", "red")
+        return None
+    _msg(f"Reserved slot #{slot_no} ({today}) for {candidate.full_name} "
+         f"[score={candidate.score}]", "green")
+    return job_id
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    """Generate one or more Shorts (fills unprepared slots only)."""
+    cfg = _cfg()
+    from .db import Database, local_date_for
+    from .pipeline import Pipeline
+
+    db = Database(cfg.db_path)
+    count = max(1, args.count)
+    jobs: list[int] = []
+
+    for _i in range(count):
+        today = local_date_for(cfg.tz)
+        open_slots = [s for s in db.slots_for_day(today)
+                      if s["state"] == "open"]
+        if not open_slots:
+            _msg(f"Generated {len(jobs)} video(s) — no unprepared slots "
+                 "remain today.", "yellow")
+            break
+        if db.confirmed_uploads_today(today) >= cfg.daily_video_limit:
+            _msg("Daily limit reached — stopping.", "yellow")
+            break
+        job_id = _select_and_reserve(cfg, db, args)
+        if job_id is None:
+            break
+        jobs.append(job_id)
+
+    if not jobs:
+        return EXIT_ERROR
+
+    pipeline = Pipeline(cfg, db, progress=lambda m: _msg(m, "dim"))
+    failures = 0
+    for job_id in jobs:
+        try:
+            with _progress() as progress:
+                task = progress.add_task(f"Job #{job_id}", total=7)
+                last = {"n": 0}
+
+                def tick(msg: str, _t=task, _p=progress, _l=last):
+                    _l["n"] += 1
+                    _p.update(_t, description=msg,
+                              completed=min(_l["n"], 7))
+
+                pipeline.progress = tick
+                pipeline.run_job(job_id, force=args.force)
+            _msg(f"Job #{job_id} is READY.", "bold green")
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            _msg(f"Job #{job_id} failed: {exc}", "red")
+            log.exception("generate failed")
+
+    if getattr(args, "send", False) and jobs:
+        return _deliver_due(cfg, db)
+    return EXIT_ERROR if failures else EXIT_OK
+
+
+def _deliver_due(cfg: Config, db) -> int:
+    """Process due slots only (manual send semantics)."""
+    from .scheduler.clock import SystemClock
+    from .scheduler.runner import SchedulerRunner
+
+    clock = SystemClock(cfg.tz)
+    runner = SchedulerRunner(cfg, db, clock,
+                             progress=lambda m: _msg(m, "dim"))
+    runner.slots.ensure_today()
+    summary = runner.tick(prepare=False, deliver=True)
+    if summary["delivered"]:
+        _msg(f"Delivered {summary['delivered']} video(s).", "bold green")
+        return EXIT_OK
+    for err in summary["errors"]:
+        _msg(f"  {err}", "red")
+    _msg("No slots are due right now. Scheduled deliveries run at "
+         f"{', '.join(cfg.upload_times)} ({cfg.timezone_name}).", "yellow")
+    return EXIT_OK if not summary["errors"] else EXIT_ERROR
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Scheduler: catch up, then run until stopped (or one pass)."""
+    cfg = _cfg()
+    from .db import Database
+    from .scheduler.clock import SystemClock
+    from .scheduler.runner import SchedulerRunner
+
+    db = Database(cfg.db_path)
+    clock = SystemClock(cfg.tz)
+    runner = SchedulerRunner(cfg, db, clock,
+                             progress=lambda m: _msg(m, "dim"))
+
+    if args.once or args.send:
+        # One pass: catch up first, then process due slots.
+        catch = runner.catch_up()
+        if catch["processed"]:
+            _msg(f"Catch-up delivered {catch['processed']} video(s).",
+                 "green")
+        for err in catch["errors"]:
+            _msg(f"  {err}", "red")
+        summary = runner.tick(prepare=not args.send, deliver=True)
+        if summary["prepared"]:
+            _msg(f"Prepared {summary['prepared']} video(s).", "green")
+        if summary["delivered"]:
+            _msg(f"Delivered {summary['delivered']} video(s).", "bold green")
+        for err in summary["errors"]:
+            _msg(f"  {err}", "red")
+        if not (summary["prepared"] or summary["delivered"]
+                or catch["processed"]):
+            _msg("Nothing due right now.", "dim")
+        return EXIT_OK if not summary["errors"] else EXIT_ERROR
+
+    # Persistent loop
+    try:
+        runner.run_forever(tick_interval=args.interval)
+    except KeyboardInterrupt:
+        _msg("Scheduler stopped.", "yellow")
+    return EXIT_OK
+
+
+def cmd_test_telegram(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .delivery.telegram import TelegramClient, TelegramError
+
+    try:
+        with _progress() as p:
+            p.add_task("Validating credentials…", total=None)
+            info = TelegramClient(cfg).validate_setup()
+        table = Table(title="Telegram diagnostics", border_style="green")
+        table.add_column("Field")
+        table.add_column("Value")
+        table.add_row("Bot", f"@{info['bot']}")
+        table.add_row("Chat id", info["chat_id"])
+        table.add_row("Chat type", info["chat_type"])
+        table.add_row("Chat title", info["chat_title"] or "-")
+        table.add_row("Posting rights", str(info.get("detail")))
+        console.print(table)
+        _msg("Telegram is ready for delivery.", "bold green")
+        return EXIT_OK
+    except TelegramError as exc:
+        _msg(f"Telegram check failed: {exc}", "red")
+        return EXIT_ERROR
+
+
+def cmd_test_ollama(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .ai.ollama import OllamaClient, OllamaError, SETUP_INSTRUCTIONS
+
+    client = OllamaClient(cfg)
+    try:
+        with _progress() as p:
+            p.add_task("Checking Ollama…", total=None)
+            client.ensure_ready()
+        _msg(f"Ollama OK — model '{cfg.ollama_model}' at "
+             f"{cfg.ollama_base_url}", "bold green")
+        # smoke-test a tiny structured response
+        data = client.generate_json(
+            'Return JSON {"pong": true, "n": 1}',
+            schema={"pong": "str", "n": "int"},
+            system="Answer the JSON request exactly.",
+            num_predict=50, temperature=0.0,
+        )
+        _msg(f"Structured generation OK: {data}", "green")
+        return EXIT_OK
+    except OllamaError as exc:
+        _msg(str(exc), "red")
+        return EXIT_ERROR
+
+
+def cmd_test_voice(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .models import GeneratedScript
+    from .tts.piper_voice import PiperVoice
+
+    try:
+        voice = PiperVoice(cfg)
+        if not voice.available:
+            _msg(voice.setup_instructions(), "red")
+            return EXIT_ERROR
+        script = GeneratedScript(
+            text=("This is a ShortForge voice test. GitHub makes "
+                  "building in public incredibly rewarding."),
+            word_count=16, duration_target=5,
+        )
+        out = cfg.tmp_dir / "voice-test"
+        with _progress() as p:
+            task = p.add_task("Synthesizing test…", total=None)
+            result = voice.synthesize(script, out,
+                                      progress=lambda m: p.update(
+                                          task, description=m))
+        _msg(f"Voice OK — {result.duration:.1f}s -> {result.mp3_path}",
+             "bold green")
+        return EXIT_OK
+    except Exception as exc:  # noqa: BLE001
+        _msg(f"Voice test failed: {exc}", "red")
+        return EXIT_ERROR
+
+
+def cmd_retry_failed(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .db import Database
+    from .delivery.telegram import DeliveryManager, TelegramClient
+    from .models import Stage
+    from .pipeline import Pipeline
+
+    db = Database(cfg.db_path)
+    retried = 0
+
+    # 1. failed jobs -> resume pipeline
+    for job in db.jobs_due_for_retry(max_retries=args.max_retries):
+        _msg(f"Retrying job #{job['id']} ({job['full_name']}) "
+             f"from {job['stage']}…", "yellow")
+        try:
+            pipeline = Pipeline(cfg, db, progress=lambda m: _msg(m, "dim"))
+            pipeline.run_job(job["id"], force=True)
+            retried += 1
+        except Exception as exc:  # noqa: BLE001
+            _msg(f"  still failing: {exc}", "red")
+
+    # 2. incomplete deliveries -> retry missing messages only
+    delivery = DeliveryManager(cfg, db, TelegramClient(cfg))
+    for row in db.pending_deliveries():
+        job = db.get_job(int(row["job_id"]))
+        if not job or job["stage"] not in (Stage.READY, Stage.UPLOADING,
+                                           Stage.DELIVERED):
+            continue
+        _msg(f"Retrying {row['message_kind']} for {job['full_name']}…",
+             "yellow")
+        results = delivery.retry_missing(job,
+                                         progress=lambda m: _msg(m, "dim"))
+        retried += 1
+        _msg(f"  {results}", "dim")
+
+    if not retried:
+        _msg("Nothing to retry.", "dim")
+    else:
+        _msg(f"Retried {retried} item(s).", "bold green")
+    return EXIT_OK
+
+
+def cmd_resend(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .db import Database
+    from .delivery.telegram import DeliveryManager, TelegramClient
+    from .models import Stage
+
+    db = Database(cfg.db_path)
+    job = db.get_job(args.job_id)
+    if job is None:
+        _msg(f"No job with id {args.job_id}. See `shortforge history`.",
+             "red")
+        return EXIT_ERROR
+    if job["stage"] not in (Stage.READY, Stage.UPLOADING, Stage.DELIVERED):
+        _msg(f"Job #{args.job_id} is {job['stage']} — not deliverable. "
+             "Run retry-failed instead.", "red")
+        return EXIT_ERROR
+
+    # Daily cap still applies to a resend of an undelivered video.
+    if job.get("slot_date") and job["stage"] != Stage.DELIVERED:
+        from .db import local_date_for
+        today = local_date_for(cfg.tz)
+        if job["slot_date"] == today and \
+                db.confirmed_uploads_today(today) >= cfg.daily_video_limit:
+            _msg("Daily limit reached — resend blocked until tomorrow.",
+                 "yellow")
+            return EXIT_ERROR
+
+    delivery = DeliveryManager(cfg, db, TelegramClient(cfg))
+    try:
+        # `resend` is the operator's explicit reconciliation action for
+        # uncertain uploads (they have verified the channel state).
+        results = delivery.retry_missing(
+            job, progress=lambda m: _msg(m, "dim"),
+            reconcile_uncertain=True,
+        )
+        _msg(f"Resend results: {results}", "bold green")
+        # If the video went out, finish the state machine.
+        if results.get("video") == "sent":
+            db.set_stage(args.job_id, Stage.DELIVERED)
+            if job.get("slot_date"):
+                db.set_slot_state(job["slot_date"], int(job["slot_no"]),
+                                  "delivered")
+        return EXIT_OK if all(v == "sent" for v in results.values()) \
+            else EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001
+        _msg(f"Resend failed: {exc}", "red")
+        return EXIT_ERROR
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .db import Database
+
+    db = Database(cfg.db_path)
+    rows = db.history(limit=args.limit)
+    if not rows:
+        _msg("No jobs yet.", "dim")
+        return EXIT_OK
+    table = Table(title="Job history", border_style="blue")
+    table.add_column("ID", style="dim")
+    table.add_column("Repository")
+    table.add_column("Stage")
+    table.add_column("Slot")
+    table.add_column("Retries", justify="right")
+    table.add_column("Updated", style="dim")
+    for r in rows:
+        stage_style = {
+            "DELIVERED": "green", "FAILED": "red", "READY": "cyan",
+        }.get(r["stage"], "white")
+        slot = f"{r['slot_date']} #{r['slot_no']}" \
+            if r["slot_date"] else "-"
+        table.add_row(
+            str(r["id"]), r["full_name"],
+            f"[{stage_style}]{r['stage']}[/]",
+            slot, str(r["retry_count"]),
+            (r["updated_at"] or "")[:16],
+        )
+    console.print(table)
+    return EXIT_OK
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """Today's progress: confirmed out of 3, slot states, next send."""
+    cfg = _cfg()
+    from .db import Database, local_date_for
+    from .scheduler.clock import SystemClock
+    from .scheduler.slots import SlotManager
+
+    db = Database(cfg.db_path)
+    clock = SystemClock(cfg.tz)
+    slots = SlotManager(cfg, db, clock)
+    slots.ensure_today()
+    today = slots.local_date
+    summary = db.daily_summary(today)
+    confirmed = summary["confirmed"]
+    limit = cfg.daily_video_limit
+
+    color = "green" if confirmed >= limit else "yellow"
+    header = Text.assemble(
+        ("Today: ", "white"),
+        (f"{confirmed}/{limit}", f"bold {color}"),
+        (f" confirmed — {today} ({cfg.timezone_name})", "white"),
+    )
+    console.print(Panel(header, border_style=color, title="ShortForge status"))
+
+    table = Table(show_header=True, border_style="blue")
+    table.add_column("Slot")
+    table.add_column("Time")
+    table.add_column("State")
+    table.add_column("Repository")
+    state_style = {
+        "delivered": "green", "blocked": "red", "missed": "red",
+        "ready": "cyan", "uploading": "yellow", "preparing": "yellow",
+        "reserved": "white", "open": "dim",
+    }
+    for s in summary["slots"]:
+        st = s["state"]
+        table.add_row(
+            f"#{s['slot_no']}", s["slot_time"],
+            f"[{state_style.get(st, 'white')}]{st}[/]",
+            s.get("full_name") or "-",
+        )
+    console.print(table)
+
+    nxt = slots.next_delivery_time()
+    if confirmed >= limit:
+        _msg("Daily limit reached — no further video work until "
+             "tomorrow.", "green")
+    elif nxt:
+        _msg(f"Next delivery: {nxt.strftime('%H:%M %Z')}", "cyan")
+    else:
+        _msg("All slots for today have passed.", "dim")
+
+    # shortfall causes
+    shortfalls = [
+        s for s in summary["slots"]
+        if s["state"] in ("missed", "blocked", "open")
+    ]
+    if shortfalls and confirmed < limit:
+        causes = ", ".join(
+            f"#{s['slot_no']}={s['state']}" for s in shortfalls
+        )
+        _msg(f"Shortfall: {causes}", "yellow")
+
+    # pending update / jobs
+    home = Path(os.environ.get("SHORTFORGE_HOME",
+                               Path.home() / ".shortforge"))
+    pending = home / "pending-job.json"
+    if pending.exists():
+        try:
+            data = json.loads(pending.read_text(encoding="utf-8"))
+            _msg(f"Pending job (since {data.get('since')}): "
+                 f"{data.get('reason')}", "yellow")
+        except (ValueError, OSError):
+            pass
+    return EXIT_OK
+
+
+def cmd_schedule(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .db import Database, local_date_for
+    from .scheduler.clock import SystemClock
+    from .scheduler.slots import SlotManager
+
+    db = Database(cfg.db_path)
+    clock = SystemClock(cfg.tz)
+    slots = SlotManager(cfg, db, clock)
+    slots.ensure_today()
+
+    table = Table(title=f"Schedule — {cfg.timezone_name} "
+                        f"(limit {cfg.daily_video_limit}/day)",
+                  border_style="magenta")
+    table.add_column("Slot")
+    table.add_column("Upload")
+    table.add_column("Prepare from")
+    table.add_column("State")
+    today = slots.local_date
+    for i, t in enumerate(cfg.upload_times):
+        prep = slots.prepare_datetime(today, i).strftime("%H:%M")
+        slot = db.get_slot(today, i)
+        state = slot["state"] if slot else "open"
+        table.add_row(f"#{i}", t, prep, state)
+    console.print(table)
+    _msg(f"Auto-send: {'on' if cfg.auto_send else 'off'} | "
+         f"Prepare {cfg.prepare_minutes_before} min before each slot.",
+         "dim")
+    return EXIT_OK
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    """Install/enable the systemd user service for the scheduler."""
+    cfg = _cfg()
+    unit_dir = Path.home() / ".config/systemd/user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit = unit_dir / "shortforge.service"
+
+    launcher = Path(__file__).resolve().parent.parent / "shortforge_launcher.py"
+    python = Path(sys.executable)
+    unit.write_text(f"""\
+[Unit]
+Description=ShortForge YouTube Shorts scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={launcher.parent}
+ExecStart={python} {launcher} run
+Restart=on-failure
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+""", encoding="utf-8")
+
+    try:
+        subprocess.run(["systemctl", "--user", "daemon-reload"],
+                       check=True, capture_output=True, timeout=30)
+        subprocess.run(["systemctl", "--user", "enable", "--now",
+                        "shortforge.service"],
+                       check=True, capture_output=True, timeout=60)
+        _msg("shortforge.service enabled and started.", "bold green")
+        _msg("Logs: shortforge logs   |   Stop: shortforge stop", "dim")
+        return EXIT_OK
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as exc:
+        _msg(f"systemd not available ({exc}). Starting in background "
+             "instead…", "yellow")
+        return _start_background(cfg, launcher, python)
+
+
+def _start_background(cfg: Config, launcher: Path, python: Path) -> int:
+    log_file = cfg.log_dir / "scheduler.out"
+    cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "a", encoding="utf-8") as fh:
+        proc = subprocess.Popen(
+            [str(python), str(launcher), "run"],
+            cwd=str(launcher.parent),
+            stdout=fh, stderr=fh, start_new_session=True,
+        )
+    pid_file = cfg.log_dir / "scheduler.pid"
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
+    _msg(f"Scheduler started in background (pid {proc.pid}). "
+         f"Log: {log_file}", "bold green")
+    return EXIT_OK
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    stopped = False
+    try:
+        subprocess.run(["systemctl", "--user", "stop", "shortforge.service"],
+                       check=True, capture_output=True, timeout=30)
+        subprocess.run(["systemctl", "--user", "disable",
+                        "shortforge.service"],
+                       check=True, capture_output=True, timeout=30)
+        _msg("systemd service stopped and disabled.", "green")
+        stopped = True
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        pass
+
+    pid_file = cfg.log_dir / "scheduler.pid"
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(pid, 15)
+            time.sleep(1)
+            try:
+                os.kill(pid, 0)
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+            _msg(f"Stopped scheduler pid {pid}.", "green")
+            stopped = True
+        except (ValueError, ProcessLookupError, PermissionError) as exc:
+            _msg(f"Could not stop background scheduler: {exc}", "yellow")
+        pid_file.unlink(missing_ok=True)
+
+    if not stopped:
+        _msg("No running scheduler found.", "dim")
+    return EXIT_OK
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    log_file = cfg.log_dir / "shortforge.log"
+    if not log_file.exists():
+        _msg("No log file yet.", "dim")
+        return EXIT_OK
+    try:
+        if args.follow:
+            proc = subprocess.Popen(
+                ["tail", "-n", str(args.lines), "-f", str(log_file)],
+            )
+            try:
+                proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+            return EXIT_OK
+        result = subprocess.run(
+            ["tail", "-n", str(args.lines), str(log_file)],
+            capture_output=True, text=True, timeout=15,
+        )
+        console.print(result.stdout)
+        return EXIT_OK
+    except FileNotFoundError:
+        # no tail on minimal systems
+        lines = log_file.read_text(encoding="utf-8").splitlines()
+        console.print("\n".join(lines[-args.lines:]))
+        return EXIT_OK
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    cfg = _cfg()
+    from .hardware import cleanup_temp
+
+    removed = cleanup_temp(cfg, max_age_hours=args.older_than)
+    freed_hint = ""
+    if args.completed:
+        # remove intermediates of delivered jobs (keep final + assets)
+        from .db import Database, Stage as _S
+        db = Database(cfg.db_path)
+        cleaned = 0
+        for job in db.all_jobs():
+            if job["stage"] != _S.DELIVERED or not job["output_dir"]:
+                continue
+            out = Path(job["output_dir"])
+            for name in ("recording_norm.mp4",):
+                f = out / name
+                if f.exists():
+                    f.unlink()
+                    cleaned += 1
+        freed_hint = f", {cleaned} completed-job intermediate(s)"
+    _msg(f"Cleaned {removed} temp file(s){freed_hint}.", "green")
+    if not args.dry_run:
+        _msg("Pending/failed uploads are never deleted automatically.",
+             "dim")
+    return EXIT_OK
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    """Manual update: install latest release, or --check only."""
+    cfg = _cfg()
+    from .update import UpdateError, UpdatePending, Updater
+
+    updater = Updater(cfg)
+    if not updater.enabled:
+        _msg("Updates disabled (SHORTFORGE_UPDATE_REPO is empty).", "yellow")
+        return EXIT_OK
+    try:
+        release = updater.check_latest()
+    except UpdatePending as exc:
+        _msg(f"Update check unavailable: {exc}", "red")
+        return EXIT_PENDING
+    except UpdateError as exc:
+        _msg(f"Update check failed: {exc}", "red")
+        return EXIT_ERROR
+
+    if release is None:
+        _msg(f"Up to date (running {updater.current_version()}).",
+             "bold green")
+        return EXIT_OK
+    if args.check:
+        _msg(f"Update available: {release.version} "
+             f"(current {updater.current_version()})", "yellow")
+        if release.notes:
+            console.print(Panel(release.notes, title="Release notes",
+                                border_style="yellow"))
+        return EXIT_OK
+
+    _msg(f"Installing {release.version}…", "yellow")
+    try:
+        notes: list = []
+        new_dir = updater.install_release(release, notes_shown=notes)
+        updater.health_check(new_dir)
+        updater.backup_data()
+        updater.switch(new_dir)
+        _msg(f"Updated to {release.version}. New runs use the new "
+             "release.", "bold green")
+        return EXIT_OK
+    except Exception as exc:  # noqa: BLE001
+        rolled = updater.rollback(str(exc))
+        _msg(f"Update failed ({exc}); rolled back to {rolled or 'previous'}.",
+             "red")
+        return EXIT_ERROR
+
+
+def show_banner_if_tty() -> None:
+    if sys.stdout.isatty():
+        from .banner import show_banner
+        show_banner(console)
+
+
+# ---------------------------------------------------------------------------
+# parser
+# ---------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    from .banner import BANNER_SUB
+
+    parser = argparse.ArgumentParser(
+        prog="shortforge",
+        description="ShortForge — AI-powered YouTube Shorts automation "
+                    "(GitHub -> Ollama -> Piper -> FFmpeg -> Telegram)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=BANNER_SUB,
+    )
+    parser.add_argument("--version", action="version",
+                        version=f"ShortForge v{__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    sub.add_parser("setup", help="first-run configuration and checks"
+                   ).set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("doctor", help="health check everything")
+    p.add_argument("--online", action="store_true",
+                   help="also verify Telegram live")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("search", help="discover and rank repositories")
+    p.add_argument("--category", choices=[
+        "ai", "cybersecurity", "hardware", "linux", "developer-tools",
+    ])
+    p.add_argument("--max-stars", type=int, default=None)
+    p.add_argument("--min-stars", type=int, default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("generate", help="generate Shorts for open slots")
+    p.add_argument("--url", help="use a specific GitHub repository URL")
+    p.add_argument("--category", choices=[
+        "ai", "cybersecurity", "hardware", "linux", "developer-tools",
+    ])
+    p.add_argument("--max-stars", type=int, default=None,
+                   help="hidden-gems upper bound (default 999)")
+    p.add_argument("--min-stars", type=int, default=None,
+                   help="popular lower bound (default 1000)")
+    p.add_argument("--count", type=int, default=1,
+                   help="how many unprepared slots to fill")
+    p.add_argument("--force", action="store_true",
+                   help="allow re-processing an already used repository "
+                        "(daily cap still applies)")
+    p.add_argument("--send", action="store_true",
+                   help="deliver due slots after generating")
+    p.set_defaults(func=cmd_generate)
+
+    p = sub.add_parser("run", help="run the scheduler")
+    p.add_argument("--send", action="store_true",
+                   help="one-shot: process due slots only (legacy "
+                        "behaviour of short.py --send)")
+    p.add_argument("--once", action="store_true",
+                   help="single scheduler pass then exit")
+    p.add_argument("--interval", type=float, default=30.0,
+                   help="tick interval seconds")
+    p.set_defaults(func=cmd_run)
+
+    sub.add_parser("test-telegram",
+                   help="validate bot token, chat and posting rights"
+                   ).set_defaults(func=cmd_test_telegram)
+    sub.add_parser("test-ollama",
+                   help="verify Ollama and the configured model"
+                   ).set_defaults(func=cmd_test_ollama)
+    sub.add_parser("test-voice",
+                   help="synthesize a short Piper test phrase"
+                   ).set_defaults(func=cmd_test_voice)
+
+    p = sub.add_parser("retry-failed", help="retry failed jobs/messages")
+    p.add_argument("--max-retries", type=int, default=5)
+    p.set_defaults(func=cmd_retry_failed)
+
+    p = sub.add_parser("resend", help="re-deliver a specific job id")
+    p.add_argument("job_id", type=int)
+    p.set_defaults(func=cmd_resend)
+
+    p = sub.add_parser("history", help="recent jobs")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=cmd_history)
+
+    sub.add_parser("status",
+                   help="today's progress (x/3, slot states, next send)"
+                   ).set_defaults(func=cmd_status)
+
+    sub.add_parser("schedule", help="show the upload schedule"
+                   ).set_defaults(func=cmd_schedule)
+
+    sub.add_parser("start",
+                   help="start the background scheduler (systemd)"
+                   ).set_defaults(func=cmd_start)
+    sub.add_parser("stop", help="stop the background scheduler"
+                   ).set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("logs", help="show scheduler logs")
+    p.add_argument("-f", "--follow", action="store_true")
+    p.add_argument("-n", "--lines", type=int, default=50)
+    p.set_defaults(func=cmd_logs)
+
+    p = sub.add_parser("clean", help="remove stale temp files")
+    p.add_argument("--older-than", type=int, default=24,
+                   help="hours before a temp file is removed")
+    p.add_argument("--completed", action="store_true",
+                   help="also remove intermediates of delivered jobs")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_clean)
+
+    p = sub.add_parser("update", help="update ShortForge to the latest "
+                                      "release")
+    p.add_argument("--check", action="store_true",
+                   help="report availability without installing")
+    p.set_defaults(func=cmd_update)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not getattr(args, "command", None):
+        show_banner_if_tty()
+        parser.print_help()
+        return EXIT_OK
+
+    if args.command in ("run", "generate", "retry-failed", "resend"):
+        load_env_file()
+    setup_logging(_cfg_silent())
+
+    try:
+        return args.func(args)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/] {exc}")
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
+        return 130
+    except Exception as exc:  # noqa: BLE001
+        log.exception("command %s failed", args.command)
+        console.print(f"[red]Error:[/] {exc}")
+        if os.environ.get("SHORTFORGE_DEBUG"):
+            raise
+        return EXIT_ERROR
+
+
+def _cfg_silent() -> Config:
+    try:
+        return load_config()
+    except Exception:  # noqa: BLE001 - logging must never block CLI
+        from .config import Config as _C
+        return _C()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

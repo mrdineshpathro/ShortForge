@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environment (created by install.sh)
+.venv/
+venv/
+
+# Credentials & local config — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Runtime data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+logs/
+*.log
+output/
+tmp/
+.tmp/
+
+# Test & tooling artifacts
+.playwright/
+test-results/
+*.webm
+*.wav
+*.mp3
+*.mp4
+!docs/**/*.mp4
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local tool binaries downloaded for development
+.local-tools/
+
+# launcher test scratch home
+tests/_launcher_home/

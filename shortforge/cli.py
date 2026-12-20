@@ -193,6 +193,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     add("Python", "OK" if py_ok else "FAIL",
         sys.version.split()[0], bad=not py_ok)
 
+    # Platform (Termux needs extra care — Doze, LAN offload)
+    from .config import is_termux
+    if is_termux():
+        add("Platform", "Termux",
+            "hold termux-wake-lock + unrestricted battery "
+            "(docs/termux.md)")
+
     # ffmpeg / ffprobe / encoder
     from .hardware import detect_hardware
     hw = detect_hardware(cfg, force=True)
@@ -205,6 +212,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     add("Encoder", hw.encoder[1], "", bad=False)
     add("GPU", hw.gpu_name or "none (CPU mode)",
         f"{hw.gpu_vram_mb} MB VRAM" if hw.has_nvidia else "")
+
+    # caption/brand font (auto-detected; Termux + Android paths included)
+    font_ok = Path(cfg.font_file).exists()
+    add("Font", "OK" if font_ok else "MISSING",
+        cfg.font_file if font_ok else
+        "set FONT_FILE or: pkg install fontconfig (Termux)",
+        bad=not font_ok)
 
     # disk
     from .hardware import disk_free_gb
@@ -231,15 +245,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001
         add("Ollama", "FAIL", str(exc).splitlines()[0][:110], bad=True)
 
-    # Piper
+    # TTS (piper default; espeak/custom command on Termux or LAN setups)
     try:
-        from .tts.piper_voice import PiperVoice
-        pv = PiperVoice(cfg)
-        add("Piper TTS", "OK" if pv.available else "FAIL",
-            Path(pv.voice).name if pv.available else "voice model missing",
-            bad=not pv.available)
+        if cfg.tts_command.strip():
+            add("TTS", "OK", f"custom: {cfg.tts_command[:70]}")
+        elif cfg.tts_engine == "espeak":
+            from .tts.alt_voice import AltVoice
+            av = AltVoice(cfg)
+            add("TTS", "OK" if av.available else "FAIL",
+                "espeak-ng" if av.available else
+                "espeak-ng missing (pkg install espeak-ng)",
+                bad=not av.available)
+        else:
+            from .tts.piper_voice import PiperVoice
+            pv = PiperVoice(cfg)
+            add("Piper TTS", "OK" if pv.available else "FAIL",
+                Path(pv.voice).name if pv.available else
+                "voice model missing",
+                bad=not pv.available)
     except Exception as exc:  # noqa: BLE001
-        add("Piper TTS", "FAIL", str(exc)[:100], bad=True)
+        add("TTS", "FAIL", str(exc)[:100], bad=True)
 
     # Playwright
     try:
@@ -249,6 +274,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "" if avail else msg.splitlines()[0], bad=not avail)
     except Exception as exc:  # noqa: BLE001
         add("Playwright", "FAIL", str(exc)[:100], bad=True)
+
+    # capture backend (local browser vs CDP endpoint on the LAN)
+    from .config import resolve_capture_backend
+    if resolve_capture_backend(cfg) == "cdp":
+        endpoint = cfg.playwright_cdp_endpoint.rstrip("/")
+        cdp_ok = False
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    endpoint + "/json/version", timeout=3) as resp:
+                cdp_ok = resp.status == 200
+        except Exception:  # noqa: BLE001
+            cdp_ok = False
+        add("Capture backend", "OK" if cdp_ok else "FAIL",
+            f"cdp {endpoint}" if cdp_ok else
+            f"cdp unreachable: {endpoint} (start Chrome with "
+            "--remote-debugging-port=9222)",
+            bad=not cdp_ok)
+    else:
+        add("Capture backend", "OK", "local chromium")
 
     # Telegram config presence (live check only with --online)
     if cfg.telegram_bot_token and cfg.telegram_chat_id:

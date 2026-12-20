@@ -33,6 +33,43 @@ DEFAULT_LOG_DIR = PROJECT_ROOT / "logs"
 DEFAULT_DB_PATH = PROJECT_ROOT / "shortforge.db"
 DEFAULT_TMP_DIR = PROJECT_ROOT / "tmp"
 
+# Caption/brand font: first existing candidate wins (Linux desktop,
+# Termux prefix, then the Android system font as a last resort).
+DEFAULT_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FONT_CANDIDATES = [
+    DEFAULT_FONT,
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/system/fonts/Roboto-Bold.ttf",
+    "/system/fonts/Roboto-Regular.ttf",
+]
+
+
+def detect_font_file() -> str:
+    """First existing font candidate; falls back to the default path."""
+    for path in FONT_CANDIDATES:
+        if Path(path).exists():
+            return path
+    return DEFAULT_FONT
+
+
+def is_termux() -> bool:
+    """True when running inside Termux on Android."""
+    prefix = os.environ.get("PREFIX", "")
+    if "com.termux" in prefix:
+        return True
+    return Path("/data/data/com.termux").exists()
+
+
+def resolve_capture_backend(cfg: "Config") -> str:
+    """Effective capture backend: explicit setting wins; `auto` prefers
+    a configured CDP endpoint (Termux/LAN browser), else local."""
+    if cfg.capture_backend in ("local", "cdp"):
+        return cfg.capture_backend
+    return "cdp" if cfg.playwright_cdp_endpoint else "local"
+
+
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
 
@@ -154,17 +191,22 @@ class Config:
     channel_name: str = "GithubHacker"
 
     # TTS
-    tts_engine: str = "piper"
+    tts_engine: str = "piper"        # piper | espeak
+    tts_command: str = ""            # override: shell template, {wav}/{txt}
     piper_bin: str = ""
     piper_voice: str = ""
     piper_speed: float = 1.0
+
+    # Capture (screen recording)
+    capture_backend: str = "auto"    # auto | local | cdp
+    playwright_cdp_endpoint: str = ""  # e.g. http://192.168.1.10:9222
 
     # Video
     video_width: int = 1080
     video_height: int = 1920
     video_fps: int = 30
     video_duration: int = 40
-    font_file: str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    font_file: str = DEFAULT_FONT
 
     # Discovery
     discovery_mode: str = "mixed"       # hidden | popular | mixed
@@ -208,9 +250,28 @@ class Config:
             raise ConfigError(
                 f"DISCOVERY_MODE must be hidden|popular|mixed, got {self.discovery_mode!r}"
             )
-        if self.tts_engine not in {"piper"}:
+        if self.tts_engine not in {"piper", "espeak"}:
             raise ConfigError(
-                f"Unsupported TTS_ENGINE {self.tts_engine!r}; only 'piper' is supported."
+                f"Unsupported TTS_ENGINE {self.tts_engine!r}; "
+                "expected 'piper' or 'espeak'."
+            )
+        if self.tts_command and "{wav}" not in self.tts_command:
+            raise ConfigError(
+                "TTS_COMMAND must contain the {wav} placeholder "
+                "(target WAV path), e.g. "
+                "'ssh pc piper --output-file {wav} < {txt}'."
+            )
+        if self.capture_backend not in {"auto", "local", "cdp"}:
+            raise ConfigError(
+                f"CAPTURE_BACKEND must be auto|local|cdp, "
+                f"got {self.capture_backend!r}"
+            )
+        if self.playwright_cdp_endpoint and not \
+                self.playwright_cdp_endpoint.startswith(
+                    ("ws://", "http://", "https://")):
+            raise ConfigError(
+                "PLAYWRIGHT_CDP_ENDPOINT must start with ws:// or "
+                f"http(s)://, got {self.playwright_cdp_endpoint!r}"
             )
         if self.daily_video_limit < 1:
             raise ConfigError("DAILY_VIDEO_LIMIT must be >= 1")
@@ -350,14 +411,17 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         ollama_timeout=_get_int("OLLAMA_TIMEOUT", 300, minimum=10),
         channel_name=_get("CHANNEL_NAME", "GithubHacker"),
         tts_engine=_get("TTS_ENGINE", "piper").lower(),
+        tts_command=_get("TTS_COMMAND"),
         piper_bin=_get("PIPER_BIN"),
         piper_voice=_get("PIPER_VOICE"),
         piper_speed=float(_get("PIPER_SPEED", "1.0") or 1.0),
+        capture_backend=_get("CAPTURE_BACKEND", "auto").lower(),
+        playwright_cdp_endpoint=_get("PLAYWRIGHT_CDP_ENDPOINT").rstrip("/"),
         video_width=_get_int("VIDEO_WIDTH", 1080, minimum=320),
         video_height=_get_int("VIDEO_HEIGHT", 1920, minimum=320),
         video_fps=_get_int("VIDEO_FPS", 30),
         video_duration=_get_int("VIDEO_DURATION", 40),
-        font_file=_get("FONT_FILE", Config.font_file),
+        font_file=_get("FONT_FILE") or detect_font_file(),
         discovery_mode=_get("DISCOVERY_MODE", "mixed").lower(),
         max_stars=_get_int("MAX_STARS", 999, minimum=0),
         popular_min_stars=_get_int("POPULAR_MIN_STARS", 1000, minimum=1),

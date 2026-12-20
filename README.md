@@ -146,6 +146,15 @@ shortforge start        # 🚀 24/7 scheduler
 > .venv/bin/pip install -r requirements.txt`. Re-running
 > `./install.sh` any time is safe — it is fully idempotent.
 
+### 📱 Termux (Android)
+
+ShortForge runs natively on Termux — FFmpeg editing and the full
+scheduler on your phone, with Ollama / Piper / Chromium offloaded to
+your PC over the LAN (`OLLAMA_BASE_URL`, `TTS_COMMAND`,
+`CAPTURE_BACKEND=cdp`). See **[docs/termux.md](docs/termux.md)** for
+the Android setup guide, Doze/wake-lock handling and the device
+checklist.
+
 ---
 
 ## 🎮 Usage

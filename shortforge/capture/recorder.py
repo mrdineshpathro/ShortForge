@@ -10,13 +10,15 @@ This is a genuine screen recording — never a slideshow.
 
 from __future__ import annotations
 
+import base64
 import logging
 import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import Config
+from ..config import Config, resolve_capture_backend
+from ..hardware import find_tool
 from ..models import RepoAnalysis, RepoCandidate
 
 log = logging.getLogger("shortforge.recorder")
@@ -135,6 +137,67 @@ class GitHubRecorder:
                      timestamps: list[dict[str, Any]] | None,
                      narration_duration: float,
                      progress: Callable[[str], None] | None) -> Path:
+        if resolve_capture_backend(self.cfg) == "cdp":
+            return self._record_cdp(
+                cand, analysis, out_path,
+                timestamps=timestamps,
+                narration_duration=narration_duration,
+                progress=progress,
+            )
+        return self._record_local(
+            cand, analysis, out_path,
+            timestamps=timestamps,
+            narration_duration=narration_duration,
+            progress=progress,
+        )
+
+    # ------------------------------------------------------------------ #
+    def _drive(self, page, cand: RepoCandidate, analysis: RepoAnalysis,
+               timestamps: list[dict[str, Any]],
+               narration_duration: float,
+               progress: Callable[[str], None] | None) -> None:
+        """Scene script shared by the local and CDP backends."""
+        if progress:
+            progress(f"Opening {cand.html_url}")
+        try:
+            page.goto(cand.html_url, wait_until="domcontentloaded")
+        except Exception as exc:  # noqa: BLE001
+            raise RecorderError(
+                f"Could not open {cand.html_url}: {exc}"
+            ) from exc
+
+        # Dark mode + clean chrome
+        page.emulate_media(color_scheme="dark")
+        page.add_style_tag(content=CLEAN_CSS)
+
+        self._wait_for_images(page)
+
+        # --- Scene 1: repository header (name, desc, stars) --------------
+        if progress:
+            progress("Showing repository header")
+        page.evaluate("window.scrollTo(0, 0)")
+        page.wait_for_timeout(1600)
+
+        # --- Scene 2: README scroll with narration sync ------------------
+        self._scroll_readme(
+            page, analysis, timestamps,
+            narration_duration, progress,
+        )
+
+        # --- Scene 3: screenshots / images in README ---------------------
+        self._show_readme_images(page, progress)
+
+        # --- Scene 4: outro with repo name + channel CTA -----------------
+        if progress:
+            progress("Recording outro with channel CTA")
+        self._outro(page, cand, analysis)
+
+    # ------------------------------------------------------------------ #
+    def _record_local(self, cand: RepoCandidate, analysis: RepoAnalysis,
+                      out_path: Path, *,
+                      timestamps: list[dict[str, Any]] | None,
+                      narration_duration: float,
+                      progress: Callable[[str], None] | None) -> Path:
         from playwright.sync_api import sync_playwright
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,45 +232,8 @@ class GitHubRecorder:
                 )
                 page = context.new_page()
                 page.set_default_timeout(45_000)
-
-                if progress:
-                    progress(f"Opening {cand.html_url}")
-                try:
-                    page.goto(cand.html_url, wait_until="domcontentloaded")
-                except Exception as exc:  # noqa: BLE001
-                    raise RecorderError(
-                        f"Could not open {cand.html_url}: {exc}"
-                    ) from exc
-
-                # Dark mode + clean chrome
-                page.emulate_media(color_scheme="dark")
-                page.add_style_tag(content=CLEAN_CSS)
-
-                self._wait_for_images(page)
-
-                # --- Scene 1: repository header (name, desc, stars) ------
-                if progress:
-                    progress("Showing repository header")
-                page.evaluate(
-                    "window.scrollTo(0, 0)"
-                )
-                page.wait_for_timeout(1600)
-                page.screenshot  # keep API warm (no-op reference)
-
-                # --- Scene 2: README scroll with narration sync ----------
-                self._scroll_readme(
-                    page, analysis, timestamps or [],
-                    narration_duration, progress,
-                )
-
-                # --- Scene 3: screenshots / images in README -------------
-                self._show_readme_images(page, progress)
-
-                # --- Scene 4: outro with repo name + channel CTA ---------
-                if progress:
-                    progress("Recording outro with channel CTA")
-                self._outro(page, cand, analysis)
-
+                self._drive(page, cand, analysis, timestamps or [],
+                            narration_duration, progress)
                 context.close()
             finally:
                 browser.close()
@@ -231,6 +257,147 @@ class GitHubRecorder:
         if progress:
             progress(f"Recording saved: {out_path.name}")
         return out_path
+
+    # ------------------------------------------------------------------ #
+    def _record_cdp(self, cand: RepoCandidate, analysis: RepoAnalysis,
+                    out_path: Path, *,
+                    timestamps: list[dict[str, Any]] | None,
+                    narration_duration: float,
+                    progress: Callable[[str], None] | None) -> Path:
+        """Record through a remote browser over the CDP protocol.
+
+        Used on Termux (Chromium cannot run natively on Android): the
+        phone drives a Chrome/Chromium instance on the LAN via
+        PLAYWRIGHT_CDP_ENDPOINT and captures frames with
+        Page.startScreencast — still a genuine screen recording of the
+        real GitHub page. The remote browser is never closed.
+        """
+        from playwright.sync_api import sync_playwright
+
+        endpoint = self.cfg.playwright_cdp_endpoint
+        if not endpoint:
+            raise RecorderError(
+                "CAPTURE_BACKEND=cdp but PLAYWRIGHT_CDP_ENDPOINT is empty."
+            )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        frames: list[tuple[float, bytes]] = []
+
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.connect_over_cdp(endpoint)
+            except Exception as exc:  # noqa: BLE001
+                raise RecorderError(
+                    f"Cannot reach CDP endpoint {endpoint}: {exc}. "
+                    "Start Chrome with --remote-debugging-port=9222 on "
+                    "your PC (see docs/termux.md)."
+                ) from exc
+            context = (browser.contexts[0] if browser.contexts
+                       else browser.new_context())
+            page = context.new_page()
+            page.set_default_timeout(45_000)
+            cdp = context.new_cdp_session(page)
+            # exact 9:16 viewport regardless of the remote window size
+            cdp.send("Emulation.setDeviceMetricsOverride", {
+                "width": RECORD_WIDTH,
+                "height": RECORD_HEIGHT,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            })
+
+            def on_frame(params: dict[str, Any]) -> None:
+                try:
+                    frames.append(
+                        (time.monotonic(),
+                         base64.b64decode(params["data"]))
+                    )
+                    cdp.send("Page.screencastFrameAck",
+                             {"sessionId": params["sessionId"]})
+                except Exception:  # noqa: BLE001 - never kill the session
+                    pass
+
+            cdp.on("Page.screencastFrame", on_frame)
+            cdp.send("Page.enable")
+            cdp.send("Page.startScreencast", {
+                "format": "jpeg",
+                "quality": 85,
+                "maxWidth": RECORD_WIDTH,
+                "maxHeight": RECORD_HEIGHT,
+                "everyNthFrame": 1,
+            })
+            if progress:
+                progress(f"Recording via CDP endpoint {endpoint}")
+            try:
+                self._drive(page, cand, analysis, timestamps or [],
+                            narration_duration, progress)
+            finally:
+                try:
+                    cdp.send("Page.stopScreencast")
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.4)  # flush trailing frames
+                try:
+                    page.close()  # close OUR tab only, never the browser
+                except Exception:  # noqa: BLE001
+                    pass
+            # no browser.close(): the remote browser belongs to the user
+
+        if len(frames) < 10:
+            raise RecorderError(
+                f"CDP screencast captured only {len(frames)} frame(s) — "
+                "the remote page may not have rendered."
+            )
+        return self._assemble_frames(frames, out_path, progress=progress)
+
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _assemble_frames(frames: list[tuple[float, bytes]],
+                         out_path: Path, *, progress=None) -> Path:
+        """Variable-timing JPEG frames -> fixed 30 fps webm (VP8)."""
+        ffmpeg = find_tool("ffmpeg")
+        if not ffmpeg:
+            raise RecorderError("ffmpeg not found — cannot assemble frames")
+
+        frame_dir = out_path.parent / f"frames-{int(time.time())}"
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            lines: list[str] = []
+            last_name = ""
+            for i, (ts, data) in enumerate(frames):
+                jpg = frame_dir / f"f{i:05d}.jpg"
+                jpg.write_bytes(data)
+                lines.append(f"file '{jpg}'")
+                last_name = str(jpg)
+                if i + 1 < len(frames):
+                    gap = frames[i + 1][0] - ts
+                    lines.append(f"duration {max(0.04, min(gap, 5.0)):.3f}")
+            # concat spec: final file repeated without duration
+            lines.append(f"file '{last_name}'")
+            listing = frame_dir / "list.txt"
+            listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            cmd = [
+                ffmpeg, "-y", "-f", "concat", "-safe", "0",
+                "-i", str(listing),
+                "-vf", "fps=30,format=yuv420p",
+                "-c:v", "libvpx", "-b:v", "2M",
+                "-pix_fmt", "yuv420p", str(out_path),
+            ]
+            import subprocess
+            proc = subprocess.run(cmd, capture_output=True, timeout=600)
+            if proc.returncode != 0:
+                tail = proc.stderr.decode("utf-8", "replace")[-400:]
+                raise RecorderError(
+                    f"Assembling CDP frames failed: {tail}"
+                )
+            if not out_path.exists() or out_path.stat().st_size < 1024:
+                raise RecorderError(
+                    f"Assembled recording missing/truncated: {out_path}"
+                )
+            if progress:
+                progress(f"Recording saved: {out_path.name}")
+            return out_path
+        finally:
+            shutil.rmtree(frame_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
     @staticmethod

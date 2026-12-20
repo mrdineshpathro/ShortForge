@@ -45,9 +45,37 @@ FONT_CANDIDATES = [
     "/system/fonts/Roboto-Regular.ttf",
 ]
 
+# Indic-capable fonts (v2.7.0): preferred first for LANGUAGE=hi/ta so
+# Devanagari/Tamil glyphs actually render. Noto also ships Latin
+# glyphs, so the fallback chain stays sane if only Indic fonts exist.
+INDIC_FONT_CANDIDATES: dict[str, list[str]] = {
+    "hi": [
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/truetype/lohit-devanagari/LohitDevanagari.ttf",
+        "/data/data/com.termux/files/usr/share/fonts/TTF/"
+        "NotoSansDevanagari-Bold.ttf",
+        "/system/fonts/NotoSansDevanagari-Bold.ttf",
+        "/system/fonts/NotoSansDevanagari-Regular.ttf",
+    ],
+    "ta": [
+        "/usr/share/fonts/truetype/noto/NotoSansTamil-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf",
+        "/usr/share/fonts/truetype/lohit-tamil/LohitTamil.ttf",
+        "/data/data/com.termux/files/usr/share/fonts/TTF/"
+        "NotoSansTamil-Bold.ttf",
+        "/system/fonts/NotoSansTamil-Bold.ttf",
+        "/system/fonts/NotoSansTamil-Regular.ttf",
+    ],
+}
 
-def detect_font_file() -> str:
-    """First existing font candidate; falls back to the default path."""
+
+def detect_font_file(language: str = "en") -> str:
+    """Best font for *language*: Indic candidates first for hi/ta,
+    then the regular chain; falls back to the default path."""
+    for path in INDIC_FONT_CANDIDATES.get(language, []):
+        if Path(path).exists():
+            return path
     for path in FONT_CANDIDATES:
         if Path(path).exists():
             return path
@@ -443,7 +471,8 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         video_height=_get_int("VIDEO_HEIGHT", 1920, minimum=320),
         video_fps=_get_int("VIDEO_FPS", 30),
         video_duration=_get_int("VIDEO_DURATION", 40),
-        font_file=_get("FONT_FILE") or detect_font_file(),
+        font_file=_get("FONT_FILE") or detect_font_file(
+            (_get("LANGUAGE") or "en").strip().lower()),
         discovery_mode=_get("DISCOVERY_MODE", "mixed").lower(),
         max_stars=_get_int("MAX_STARS", 999, minimum=0),
         popular_min_stars=_get_int("POPULAR_MIN_STARS", 1000, minimum=1),

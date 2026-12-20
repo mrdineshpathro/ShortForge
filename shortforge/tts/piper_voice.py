@@ -107,14 +107,21 @@ class PiperVoice:
         if self.cfg.piper_voice and Path(self.cfg.piper_voice).exists():
             return self.cfg.piper_voice
         if not self.cfg.piper_voice:
-            # search common locations for an English male onnx voice
-            patterns = [
+            # Language-aware search (v2.7.0): non-English runs only
+            # accept voices for THEIR language — silently picking an
+            # English voice would produce wrong-accent narration.
+            # English keeps the classic preference order.
+            lang_patterns = {
+                "hi": ["*hi_IN*.onnx"],
+                "ta": ["*ta_IN*.onnx"],
+            }
+            patterns = lang_patterns.get(self.cfg.language, [
                 "*en_US*medium*.onnx",
                 "*en_US*low*.onnx",
                 "*en_GB*medium*.onnx",
                 "*en*male*.onnx",
                 "*en*.onnx",
-            ]
+            ])
             search_roots = [
                 Path.home() / ".local/share/piper/voices",
                 Path.home() / ".piper/voices",

@@ -292,8 +292,9 @@ def test_launcher_version_offline():
     assert proc.returncode == 0
     assert "launcher:" in proc.stdout
     assert "app:" in proc.stdout
-    # reads the checkout's real version
-    assert "2.0.0" in proc.stdout
+    # reads the checkout's real version (follows __version__)
+    from shortforge import __version__
+    assert f"app: {__version__}" in proc.stdout
 
 
 def test_launcher_rejects_unknown_command():

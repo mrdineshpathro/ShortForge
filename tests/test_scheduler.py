@@ -492,3 +492,228 @@ def test_update_gate_runs_before_any_stage(env, monkeypatch):
     # the job only after.
     assert order[0] == "update_check"
     assert order[-1] == "job_ran"
+
+
+# ---------------------------------------------------------------------------
+# Orphaned / failed prepares must never leave a slot stuck in `preparing`
+# ---------------------------------------------------------------------------
+def _seed_repo(db, github_id: int, full_name: str) -> None:
+    from shortforge.models import RepoCandidate
+
+    cand = RepoCandidate(
+        github_id=github_id,
+        full_name=full_name,
+        html_url=f"https://github.com/{full_name}",
+        description="A repository",
+        stars=1,
+    )
+    db.upsert_repository(cand.to_dict(),
+                         discovered_at="2026-12-20T10:00:00")
+
+
+def test_failed_prepare_gets_one_immediate_retry(env):
+    """A failed prepare immediately retries once (transient blips must
+    not burn the slot), then persists as FAILED — never as a silently
+    stuck state without history."""
+    cfg, db, clock, tg, _runner = env
+    from tests.conftest import FakePipeline
+
+    calls = {"n": 0}
+
+    def always_fails():
+        calls["n"] += 1
+        return FakePipeline(cfg, db, fail_stages={Stage.ANALYZING})
+
+    runner = make_runner(cfg, db, clock, tg, always_fails)
+    runner.slots.ensure_today()
+    clock.advance(minutes=16)          # 11:16 — inside slot 0's window
+    summary = runner.tick()
+
+    today = local_date_for(cfg.tz, clock.now())
+    slot = db.get_slot(today, 0)
+    assert calls["n"] == 2, "initial attempt + one immediate retry"
+    assert slot["state"] == "preparing", "due path owns it until then"
+    assert summary["errors"], "the failure is reported to the caller"
+    job = db.get_job(slot["job_id"])
+    assert job["stage"] == Stage.FAILED, "history kept for retry-failed"
+
+
+def test_transient_prepare_failure_recovers_immediately(env):
+    """One-off failures (network blip, Ollama restart) are absorbed by
+    the immediate retry — the slot reaches `ready` in the same pass."""
+    cfg, db, clock, tg, _runner = env
+    from tests.conftest import FakePipeline
+    from shortforge.pipeline import PipelineError
+
+    state = {"fails": 1}
+
+    def flaky():
+        p = FakePipeline(cfg, db)
+        orig = p.run_job
+
+        def run_job(job_id, *, force=False, skip_upload=True):
+            if state["fails"] > 0 and not force:
+                state["fails"] -= 1
+                job = p.db.get_job(job_id)
+                p.db.set_stage(job_id, Stage.FAILED, error="blip",
+                               error_stage=job["stage"])
+                raise PipelineError("blip")
+            return orig(job_id, force=force, skip_upload=skip_upload)
+
+        p.run_job = run_job
+        return p
+
+    runner = make_runner(cfg, db, clock, tg, flaky)
+    runner.slots.ensure_today()
+    clock.advance(minutes=16)          # 11:16
+    runner.tick()
+
+    today = local_date_for(cfg.tz, clock.now())
+    assert db.get_slot(today, 0)["state"] == "ready"
+    assert state["fails"] == 0, "exactly one retry was consumed"
+
+
+def test_failed_prepare_closes_missed_after_delivery_time(env):
+    """Once the delivery time passed, a failing prepare closes the
+    slot as missed — visible in the shortfall, never retried."""
+    cfg, db, clock, tg, _runner = env
+    from tests.conftest import FakePipeline
+
+    runner = make_runner(
+        cfg, db, clock, tg,
+        lambda: FakePipeline(cfg, db, fail_stages={Stage.ANALYZING}),
+    )
+    runner.slots.ensure_today()
+    clock.advance(minutes=16)          # 11:16: first attempt fails -> open
+    runner.tick()
+    clock.advance(minutes=46)          # 12:02: past the 12:00 due time
+    runner.tick()
+
+    today = local_date_for(cfg.tz, clock.now())
+    assert db.get_slot(today, 0)["state"] == "missed"
+
+
+def test_recovery_closes_orphaned_failed_slot(env):
+    """User-reported scenario: the worker died mid-prepare, the slot
+    stayed `preparing` with a FAILED job — the next tick must close it."""
+    cfg, db, clock, tg, runner = env
+    today = local_date_for(cfg.tz, clock.now())
+    _seed_repo(db, 555, "example/doomed")
+    job_id = runner.slots.reserve(0, 555, "example/doomed")
+    assert job_id is not None
+    db.set_slot_state(today, 0, "preparing")
+    db.set_stage(job_id, Stage.FAILED, error="worker died")
+
+    clock.advance(minutes=125)         # 13:05 — past the 12:00 due time
+    summary = runner.tick(prepare=False, deliver=False)
+
+    assert db.get_slot(today, 0)["state"] == "missed"
+    assert summary["missed_closed"] == 1
+
+
+def test_recovery_arms_failed_slot_before_due(env):
+    """Before the delivery time a FAILED job is re-armed exactly once
+    (reset_for_retry) so the due-delivery path resumes it — no retry
+    loop, and the slot is not prematurely closed."""
+    cfg, db, clock, tg, runner = env
+    today = local_date_for(cfg.tz, clock.now())
+    _seed_repo(db, 556, "example/doomed-early")
+    job_id = runner.slots.reserve(0, 556, "example/doomed-early")
+    assert job_id is not None
+    db.set_slot_state(today, 0, "preparing")
+    db.set_stage(job_id, Stage.FAILED, error="ollama down",
+                 error_stage=Stage.ANALYZING)
+
+    runner.tick(prepare=False, deliver=False)   # still 11:00 < 12:00
+
+    assert db.get_slot(today, 0)["state"] == "preparing"
+    assert db.get_job(job_id)["stage"] != Stage.FAILED, "re-armed once"
+
+    # a second pass must NOT reset it again (no retry loop)
+    armed_stage = db.get_job(job_id)["stage"]
+    runner.tick(prepare=False, deliver=False)
+    assert db.get_job(job_id)["stage"] == armed_stage
+    assert db.get_slot(today, 0)["state"] == "preparing"
+
+
+def test_recovery_heals_ready_and_leaves_uploading_alone(env):
+    """READY jobs mirror onto the slot; uncertain UPLOADING jobs are
+    only ever reconciled by `shortforge resend`."""
+    cfg, db, clock, tg, runner = env
+    today = local_date_for(cfg.tz, clock.now())
+
+    _seed_repo(db, 777, "example/almost-done")
+    job1 = runner.slots.reserve(0, 777, "example/almost-done")
+    db.set_slot_state(today, 0, "preparing")
+    db.set_stage(job1, Stage.READY, video_path="v.mp4", output_dir=".")
+
+    _seed_repo(db, 778, "example/uncertain")
+    job2 = runner.slots.reserve(1, 778, "example/uncertain")
+    db.set_slot_state(today, 1, "preparing")
+    db.set_stage(job2, Stage.UPLOADING)
+
+    runner.tick(prepare=False, deliver=False)
+
+    assert db.get_slot(today, 0)["state"] == "ready"
+    assert db.get_slot(today, 1)["state"] == "preparing"
+
+
+# ---------------------------------------------------------------------------
+# status: machine-readable output + pending-marker diagnostics
+# ---------------------------------------------------------------------------
+def _write_pending(home, argv, reason):
+    import json
+    from pathlib import Path
+
+    h = Path(home)
+    h.mkdir(parents=True, exist_ok=True)
+    (h / "pending-job.json").write_text(json.dumps({
+        "since": "2026-12-20T12:10:19",
+        "argv": argv,
+        "reason": reason,
+    }), encoding="utf-8")
+
+
+def test_status_json_reports_pending_and_slots(cfg, db, capsys):
+    import json
+    import os
+    from argparse import Namespace
+    from pathlib import Path
+
+    from shortforge.cli import cmd_status
+
+    home = os.environ["SHORTFORGE_HOME"]
+    _write_pending(home, ["run"],
+                   "cannot load app: No module named 'dotenv'")
+
+    rc = cmd_status(Namespace(json=True, clear_pending=False))
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["limit"] == 3
+    assert payload["confirmed"] == 0
+    assert len(payload["slots"]) == 3
+    assert payload["pending"]["command"] == "shortforge run"
+    assert "dotenv" in payload["pending"]["reason"]
+    # the exact re-run command is available to scripts
+    assert Path(home, "pending-job.json").exists()
+
+
+def test_status_clear_pending_removes_marker(cfg, db, capsys):
+    import os
+    from argparse import Namespace
+    from pathlib import Path
+
+    from shortforge.cli import cmd_status
+
+    home = os.environ["SHORTFORGE_HOME"]
+    _write_pending(home, ["run"], "cannot load app: No module named 'dotenv'")
+
+    rc = cmd_status(Namespace(json=False, clear_pending=True))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert not Path(home, "pending-job.json").exists()
+    assert "Pending marker cleared" in out
+    # the diagnostics still showed how to fix it before clearing
+    assert "re-run: shortforge run" in out
+    assert "install.sh" in out

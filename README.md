@@ -129,6 +129,8 @@ shortforge retry-failed       retry failed jobs/messages
 shortforge resend <job-id>    re-deliver a specific job (reconcile)
 shortforge history            recent jobs
 shortforge status             today's slots, x/3 progress, live jobs
+shortforge status --json      machine-readable status (for scripts)
+shortforge status --clear-pending  dismiss a stale pending-job marker
 shortforge schedule           show the upload schedule
 shortforge start | stop       background scheduler control
 shortforge logs [-f]          scheduler logs

@@ -677,13 +677,12 @@ class Database:
                     "slot_time": s["slot_time"],
                     "state": s["state"],
                     "job_id": s["job_id"],
-                    "full_name": next(
-                        (j["full_name"] for j in [self.get_job(s["job_id"] or 0) or {}]
-                         if j.get("full_name")),
-                        "",
-                    ),
+                    "job_stage": (job or {}).get("stage"),
+                    "full_name": (job or {}).get("full_name") or "",
                 }
                 for s in slots
+                for job in [self.get_job(s["job_id"])
+                            if s["job_id"] else None]
             ],
         }
 

@@ -28,8 +28,12 @@ cd ShortForge
 shortforge setup
 ```
 
-`./install.sh` is idempotent — re-running it is always safe. If you
-invoke the launcher by hand, use the venv interpreter:
+`./install.sh` is idempotent — re-running it is always safe. Once the
+underlying cause is fixed, re-running the pended command clears the
+marker automatically; `shortforge status --clear-pending` dismisses a
+stale marker manually (the status output shows the exact re-run
+command). If you invoke the launcher by hand, use the venv
+interpreter:
 
 ```bash
 .venv/bin/python shortforge_launcher.py setup
@@ -142,6 +146,11 @@ extra message never re-uploads a confirmed video.
 - `blocked` slot → uncertain upload; reconcile with `shortforge resend`.
 - `missed` → the day's window passed during downtime (closed
   intentionally; **no next-day backlog** by design).
+- `preparing (job FAILED)` → the prepare failed (Ollama down, etc.).
+  Since v2.1.0 the scheduler recovers automatically: it re-arms the
+  job for its delivery time and closes the slot as `missed` if it
+  still fails — just keep `shortforge start` running. `shortforge
+  status --json` shows the exact `job_stage` per slot.
 - Boot after downtime → catch-up runs **one slot at a time**;
   re-running is safe (process lock + atomic reservation).
 - Two processes fighting → the launcher's `~/.shortforge/shortforge.lock`

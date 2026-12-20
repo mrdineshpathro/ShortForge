@@ -265,6 +265,10 @@ def test_release_info_is_a_dataclass():
 def run_launcher(*args, env_extra=None):
     env = dict(**{k: v for k, v in __import__("os").environ.items()})
     env["SHORTFORGE_HOME"] = str(Path(__file__).parent / "_launcher_home")
+    # Offline-deterministic: never let these tests hit the real update
+    # check (CI runners share GitHub API quotas — a rate limit would
+    # add backoff sleeps and turn offline assertions into flakes).
+    env.setdefault("SHORTFORGE_UPDATE_REPO", "")
     if env_extra:
         env.update(env_extra)
     return subprocess.run([sys.executable, str(LAUNCHER), *args],

@@ -416,10 +416,9 @@ def main(argv: list[str] | None = None) -> int:
                         "job left pending and will retry later.",
                         file=sys.stderr,
                     )
-                    if lock_fh:
-                        import fcntl
-                        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-                        lock_fh.close()
+                    # Lock is released by the finally block below —
+                    # never close it here (double release => flock on a
+                    # closed file handle).
                     return EXIT_PENDING
                 # offline command: run what we have
                 print(f"shortforge: update check unavailable ({exc})",

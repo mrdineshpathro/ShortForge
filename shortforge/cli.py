@@ -289,6 +289,32 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001
         add("TTS", "FAIL", str(exc)[:100], bad=True)
 
+    # narration language (v2.6.0, β) — engine voice must match LANGUAGE
+    from .ai.script_gen import language_name
+    lang = cfg.language
+    lang_label = f"{lang.upper()} · {language_name(cfg)}"
+    lang_bad = False
+    if cfg.tts_command.strip():
+        lang_detail = "custom TTS_COMMAND (voice set externally)"
+    elif cfg.tts_engine == "piper":
+        voice = Path(cfg.piper_voice).name if cfg.piper_voice else ""
+        if voice and lang != "en" and not voice.startswith(lang + "_"):
+            lang_detail = (f"MISMATCH: voice {voice} does not match "
+                           f"LANGUAGE={lang}")
+            lang_bad = True
+        elif not voice:
+            hint = {"hi": "hi_IN-pratham-medium",
+                    "ta": "ta_IN-rasa_female-medium"}.get(lang, "")
+            lang_detail = (f"{lang_label} · set PIPER_VOICE"
+                           + (f" (python3 -m piper.download_voices "
+                              f"{hint})" if hint else ""))
+        else:
+            lang_detail = f"{lang_label} · voice {voice}"
+    else:  # espeak — voice code is derived from LANGUAGE itself
+        lang_detail = f"{lang_label} · espeak -v {lang}"
+    add("Narration language", "MISMATCH" if lang_bad else "OK",
+        lang_detail, bad=lang_bad)
+
     # Playwright
     try:
         from .capture.recorder import GitHubRecorder

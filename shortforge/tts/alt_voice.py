@@ -121,8 +121,12 @@ class AltVoice:
         if espeak is None:
             raise RuntimeError(self.setup_instructions())
         wpm = max(80, min(300, int(175 * (self.cfg.piper_speed or 1.0))))
+        # espeak-ng voice code == our LANGUAGE code (en/hi/ta)
+        voice = self.cfg.language if self.cfg.language in {
+            "en", "hi", "ta"} else "en"
         proc = subprocess.run(
-            [espeak, "-w", str(out_wav), "-s", str(wpm), "-ven", text],
+            [espeak, "-w", str(out_wav), "-s", str(wpm),
+             "-v", voice, text],
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0 or not out_wav.exists():

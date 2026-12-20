@@ -1,26 +1,56 @@
-# ShortForge 2.0
+<div align="center">
 
-**Fully automated YouTube Shorts pipeline** — GitHub repository discovery →
-local Ollama analysis → 40-second script → Piper voiceover → real GitHub
-screen recording → FFmpeg edit with animated captions → validation →
-SEO metadata → Telegram delivery. Three Shorts a day, no paid APIs, no
-cloud subscriptions, no YouTube publishing — everything runs on your own
-machine.
+# ⚡ ShortForge 2.1
 
+### *Fully automated YouTube Shorts pipeline — entirely on your own machine*
+
+![Release](https://img.shields.io/github/v/release/mrdineshpathro/ShortForge?style=flat-square&label=release&color=blue)
+![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?style=flat-square&logo=python&logo=white)
+![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)
+![CI](https://github.com/mrdineshpathro/ShortForge/actions/workflows/release.yml/badge.svg)
+
+🐙 GitHub discovery → 🧠 local Ollama analysis → ✍️ 40-second script →
+🎙️ Piper voiceover → 🎬 real GitHub screen recording → 🎞️ FFmpeg edit
+with animated captions → ✅ validation → 🏷️ SEO metadata → 📲 Telegram
+delivery — **three Shorts a day, no paid APIs, no cloud
+subscriptions, no YouTube publishing.**
+
+**Developer:** Dinesh Pathro &nbsp;•&nbsp; 🐙
+[github.com/mrdineshpathro](https://github.com/mrdineshpathro)
+&nbsp;•&nbsp; 📸
+[instagram/mr_dineshpatro](https://www.instagram.com/mr_dineshpatro)
+&nbsp;•&nbsp; ☕
+[buymeacoffee.com/mrdineshpathro](https://buymeacoffee.com/mrdineshpathro)
+
+</div>
+
+> [!IMPORTANT]
 > **Educational / cybersecurity content policy:** ShortForge covers
 > security tooling in a descriptive, educational way only. It never
 > writes attack demos or operational exploitation instructions, and it
 > never executes code from discovered repositories.
 
-**Developer:** Dinesh Pathro
+---
 
-- GitHub: [github.com/mrdineshpathro](https://github.com/mrdineshpathro)
-- Instagram: [mr_dineshpatro](https://www.instagram.com/mr_dineshpatro)
-- Buy Me a Coffee: [buymeacoffee.com/mrdineshpathro](https://buymeacoffee.com/mrdineshpathro)
+## ✨ Highlights
+
+- 🆓 **100% free & open-source** — no paid APIs, no cloud subscriptions
+- 🤖 **Fully autonomous** — 24/7 scheduler, 3 Shorts daily at 12:00 /
+  15:00 / 18:00 Asia/Kolkata
+- 🧠 **Runs locally** — Ollama + Piper + FFmpeg + Playwright on your
+  own hardware (NVENC when a GPU is present, silent CPU fallback)
+- 🎬 **Real footage** — records the actual GitHub page at
+  1080×1920 @ 30 fps in dark mode, never a slideshow
+- 🔐 **Signed updates** — Ed25519 manifests, pinned public key,
+  atomic switch with rollback
+- 🛡️ **Safe by design** — repository content is data, never
+  instructions; credentials are never committed or logged
+- 📦 **Resumable** — 11-state SQLite job machine, atomic slots,
+  zero duplicates, no next-day backlog
 
 ---
 
-## How it works
+## 🗺️ How it works
 
 ```
 ┌──────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────┐
@@ -39,55 +69,58 @@ machine.
         Launcher:  update-before-start, signed releases, rollback
 ```
 
-1. **Discover** — GitHub REST search (hidden-gems 0–999 stars, popular,
-   or mixed) with freshness filters, star-history ranking in SQLite and
-   rate-limit backoff.
-2. **Analyse** — Ollama (`qwen2.5:3b`) returns validated structured JSON
-   under strict untrusted-README rules (repository content is data, never
-   instructions).
-3. **Script** — hook selection + 85–100-word / 38–42-second script with a
-   rewrite loop until audio duration lands in range. Cybersecurity videos
-   end with: *"If you want more hacking tools, subscribe to my YouTube
-   channel, GithubHacker."*
-4. **Voice** — Piper TTS offline: `voiceover.wav/.mp3`,
+1. 🔍 **Discover** — GitHub REST search (hidden-gems 0–999 stars,
+   popular, or mixed) with freshness filters, star-history ranking in
+   SQLite and rate-limit backoff.
+2. 🧠 **Analyse** — Ollama (`qwen2.5:3b`) returns validated structured
+   JSON under strict untrusted-README rules (repository content is
+   data, never instructions).
+3. ✍️ **Script** — hook selection + 85–100-word / 38–42-second script
+   with a rewrite loop until audio duration lands in range.
+   Cybersecurity videos end with: *"If you want more hacking tools,
+   subscribe to my YouTube channel, GithubHacker."*
+4. 🎙️ **Voice** — Piper TTS offline: `voiceover.wav/.mp3`,
    `timestamps.json`, sentence-level `subtitles.srt`.
-5. **Record** — Playwright captures the *real* GitHub page (1080×1920 @
-   30 fps, dark mode) — not a slideshow.
-6. **Edit** — FFmpeg: animated captions (white / neon keywords, max two
-   lines, 3–6 words, Shorts safe areas), NVENC with CPU fallback,
-   H.264 + AAC + yuv420p + faststart.
-7. **Validate** — ffprobe checks resolution/fps/duration/audio/black
+5. 🎬 **Record** — Playwright captures the *real* GitHub page
+   (1080×1920 @ 30 fps, dark mode) — not a slideshow.
+6. 🎞️ **Edit** — FFmpeg: animated captions (white / neon keywords,
+   max two lines, 3–6 words, Shorts safe areas), NVENC with CPU
+   fallback, H.264 + AAC + yuv420p + faststart.
+7. ✅ **Validate** — ffprobe checks resolution/fps/duration/audio/black
    frames/frozen frames/clipping; auto re-render on failure.
-8. **SEO** — two titles < 60 chars, description, 20 tags, 10 hashtags,
-   pinned comment, and a `thumbnail_prompt.txt` (9:16 style rules).
-9. **Deliver** — Telegram in 4 messages (video, meta, thumbnail, asset
-   zip) with full diagnostics for HTTP 400/401/403/413/429/5xx,
+8. 🏷️ **SEO** — two titles < 60 chars, description, 20 tags, 10
+   hashtags, pinned comment, and a `thumbnail_prompt.txt` (9:16 style
+   rules).
+9. 📲 **Deliver** — Telegram in 4 messages (video, meta, thumbnail,
+   asset zip) with full diagnostics for HTTP 400/401/403/413/429/5xx,
    `retry_after`, per-message tracking, duplicate-upload prevention and
    uncertain-result reconciliation (`shortforge resend`).
 
-Every repository gets its own `output/<owner>--<repository>/` folder, and
-an 11-state SQLite job machine (DISCOVERED → … → DELIVERED) makes every
-run resumable with no duplicates.
+Every repository gets its own `output/<owner>--<repository>/` folder,
+and an 11-state SQLite job machine (DISCOVERED → … → DELIVERED) makes
+every run resumable with no duplicates.
 
 ---
 
-## Requirements
+## 🛠️ Requirements
 
 | Component | Version | Purpose |
 |---|---|---|
-| Python | ≥ 3.10 | runtime |
-| Ollama | any recent | local LLM (`ollama pull qwen2.5:3b`) |
-| Piper | ≥ 1.2 | offline TTS (`pip install piper-tts`) |
-| FFmpeg | any with libx264 | editing + validation |
-| Playwright | ≥ 1.44 | real GitHub screen recording |
-| Telegram bot | — | delivery (`@BotFather`) |
+| 🐍 Python | ≥ 3.10 | runtime |
+| 🧠 Ollama | any recent | local LLM (`ollama pull qwen2.5:3b`) |
+| 🎙️ Piper | ≥ 1.2 | offline TTS (`pip install piper-tts`) |
+| 🎞️ FFmpeg | any with libx264 | editing + validation |
+| 🎭 Playwright | ≥ 1.44 | real GitHub screen recording |
+| 📲 Telegram bot | — | delivery (`@BotFather`) |
 
-Hardware tested: Kali Linux, i5-10300H / 8 GB / GTX 1650 (NVENC used
-automatically, silent CPU fallback otherwise). No paid APIs.
+> [!NOTE]
+> **Hardware tested:** Kali Linux, i5-10300H / 8 GB / GTX 1650 —
+> NVENC is used automatically when a real GPU is present, with a silent
+> CPU (`libx264`) fallback otherwise. **No paid APIs, ever.**
 
 ---
 
-## Install
+## 📦 Install
 
 ```bash
 git clone https://github.com/mrdineshpathro/ShortForge.git
@@ -103,75 +136,107 @@ Then:
 
 ```bash
 $EDITOR .env            # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GITHUB_TOKEN
-shortforge setup        # voices, browser, connectivity
-shortforge doctor       # full health check
-shortforge start        # 24/7 scheduler
+shortforge setup        # 🧰 voices, browser, connectivity
+shortforge doctor       # 🩺 full health check
+shortforge start        # 🚀 24/7 scheduler
 ```
 
-Manual install (equivalent): `python3 -m venv .venv && .venv/bin/pip
-install -r requirements.txt`.
+> [!TIP]
+> Manual install (equivalent): `python3 -m venv .venv &&
+> .venv/bin/pip install -r requirements.txt`. Re-running
+> `./install.sh` any time is safe — it is fully idempotent.
 
 ---
 
-## Usage
+## 🎮 Usage
 
-```text
-shortforge setup              first-run configuration and checks
-shortforge doctor             health check everything
-shortforge search             discover + rank repositories
-shortforge generate           generate Shorts for open slots
-                             [--url|--category|--max-stars|--min-stars|--count]
-shortforge run [--send]       run the scheduler (one tick / with delivery)
-shortforge test-telegram      verify bot token, chat id and permissions
-shortforge test-voice         verify Piper + voice model
-shortforge test-ollama        verify Ollama + model
-shortforge retry-failed       retry failed jobs/messages
-shortforge resend <job-id>    re-deliver a specific job (reconcile)
-shortforge history            recent jobs
-shortforge status             today's slots, x/3 progress, live jobs
-shortforge status --json      machine-readable status (for scripts)
-shortforge status --clear-pending  dismiss a stale pending-job marker
-shortforge schedule           show the upload schedule
-shortforge start | stop       background scheduler control
-shortforge logs [-f]          scheduler logs
-shortforge clean              remove stale temp files
-shortforge update [--check]   update via signed release (check only)
-shortforge --version          version
-```
+<details>
+<summary><b>🧰 Setup & health checks</b></summary>
 
-Legacy entry point (still supported):
+- `shortforge setup` — first-run configuration and checks
+- `shortforge doctor` — health check everything
+- `shortforge test-telegram` — verify bot token, chat id and permissions
+- `shortforge test-voice` — verify Piper + voice model
+- `shortforge test-ollama` — verify Ollama + model
+
+</details>
+
+<details>
+<summary><b>🔍 Discovery & generation</b></summary>
+
+- `shortforge search` — discover + rank repositories
+- `shortforge generate` — generate Shorts for open slots
+  (`--url` / `--category` / `--max-stars` / `--min-stars` / `--count`)
+- `shortforge run [--send]` — run the scheduler (one tick / with
+  delivery)
+
+</details>
+
+<details>
+<summary><b>📺 Status & history</b></summary>
+
+- `shortforge status` — today's slots, x/3 progress, live jobs
+  (add `--json` for scripts, `--clear-pending` to dismiss a stale
+  pending-job marker)
+- `shortforge schedule` — show the upload schedule
+- `shortforge history` — recent jobs
+- `shortforge logs [-f]` — scheduler logs
+
+</details>
+
+<details>
+<summary><b>🔁 Recovery & delivery</b></summary>
+
+- `shortforge retry-failed` — retry failed jobs/messages
+- `shortforge resend <job-id>` — re-deliver a specific job (reconcile)
+- `shortforge clean` — remove stale temp files
+- `shortforge start | stop` — background scheduler control
+
+</details>
+
+<details>
+<summary><b>⬆️ Updates & meta</b></summary>
+
+- `shortforge update [--check]` — update via signed release
+- `shortforge --version` — version
+
+</details>
+
+**Legacy entry point (still supported):**
 
 ```bash
 .venv/bin/python short.py --send
 ```
 
-All job entry points route through **`shortforge_launcher.py`** — the
-stable update-before-start gate outside the versioned app: process lock,
-signed-manifest verification, atomic switch, rollback, single-use
-handoff. `help / version / status / logs / stop / doctor` work fully
-offline.
+> [!IMPORTANT]
+> All job entry points route through **`shortforge_launcher.py`** — the
+> stable update-before-start gate outside the versioned app: process
+> lock, signed-manifest verification, atomic switch, rollback,
+> single-use handoff. `help / version / status / logs / stop / doctor`
+> work fully **offline**.
 
 ---
 
-## Schedule semantics
+## ⏰ Schedule semantics
 
-- 3 videos/day at **12:00, 15:00, 18:00 Asia/Kolkata**.
-- Preparation starts **45 minutes early**.
-- One **shared daily cap** across all paths — no flag bypasses it.
-- Slots are reserved **atomically** (one worker per slot).
-- On boot: catch-up runs **one slot at a time**; yesterday's unfinished
-  slots are closed as *missed*; **no next-day backlog**.
-- `status` shows `x/3` for the current day.
+- 📅 3 videos/day at **12:00, 15:00, 18:00 Asia/Kolkata**
+- ⏳ Preparation starts **45 minutes early**
+- 🚫 One **shared daily cap** across all paths — no flag bypasses it
+- 🔒 Slots are reserved **atomically** (one worker per slot)
+- 🔄 On boot: catch-up runs **one slot at a time**; yesterday's
+  unfinished slots are closed as *missed*; **no next-day backlog**
+- 🩹 Failed or interrupted prepares recover automatically (re-armed
+  for their delivery time, then closed as *missed* — never a stuck
+  slot)
+- 📊 `status` shows `x/3` for the current day
 
 ---
 
-## Configuration
+## ⚙️ Configuration
 
-Copy `.env.example` → `.env` (done by `install.sh`, mode 600). Keys are
-documented inline. Nothing secret is ever committed or logged — token
-shapes are redacted from all log output.
-
-Important variables:
+Copy `.env.example` → `.env` (done by `install.sh`, mode 600). Keys
+are documented inline. Nothing secret is ever committed or logged —
+token shapes are redacted from all log output.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -186,63 +251,74 @@ Important variables:
 
 ---
 
-## Updates (signed releases)
+## 🔐 Updates (signed releases)
 
-Releases are signed with Ed25519; the launcher pins the public key and
-verifies **both** the manifest signature and the artifact SHA-256 before
-executing any downloaded code, then switches atomically with rollback.
+Releases are signed with **Ed25519**; the launcher pins the public key
+and verifies **both** the manifest signature and the artifact SHA-256
+before executing any downloaded code, then switches atomically with
+rollback.
 
 ```bash
-shortforge update --check   # report only (exit 10 = update available)
-shortforge update           # verify + install + health-check + switch
+shortforge update --check   # 📡 report only (exit 10 = update available)
+shortforge update           # 🔐 verify + install + health-check + switch
 ```
 
-Maintainers: set the GitHub Actions secret `SHORTFORGE_RELEASE_SIGNING_KEY`
-(never commit it), tag `vX.Y.Z`, and the `release` workflow builds, signs
-and publishes `manifest.json` + `manifest.json.sig` + the tarball.
+> [!WARNING]
+> Maintainers: set the GitHub Actions secret
+> `SHORTFORGE_RELEASE_SIGNING_KEY` (**never commit it**). The
+> `release` workflow then builds, signs and publishes
+> `manifest.json` + `manifest.json.sig` + the tarball for
+> `vX.Y.Z`.
+
+Latest release: **[📥 Download the latest release](https://github.com/mrdineshpathro/ShortForge/releases/latest)**
 
 ---
 
-## Tests
+## 🧪 Tests
 
 ```bash
 .venv/bin/pip install pytest pytest-mock pytest-cov
 .venv/bin/python -m pytest tests/ -q
 ```
 
-The suite covers: config/DB (schema, atomic reservations, shared cap,
-dedupe), discovery/ranking (3 modes, filters, deterministic ordering),
-AI modules (JSON validation, hooks/CTA, SEO), Telegram delivery (all
-HTTP failure modes, retries, uncertain reconciliation, no duplicate
-uploads), scheduler (simulated clock: noon=1, 15:00=2, 18:00=3, no 4th
-video, downtime/rollover/concurrency), video pipeline with **real
-FFmpeg** (captions, editor, black/frozen/resolution/duration
-validation), updater (RFC 8032 Ed25519 vectors, signed manifests,
-process lock, launcher offline commands), and end-to-end pipelines
-(DISCOVERED → READY offline; full run against a **public GitHub
-repository**; READY → DELIVERED with slot claiming).
+The suite (141 tests) covers:
 
-### Known-untestable in CI (implemented, exercised via mocks)
+- 🗄️ **config/DB** — schema, atomic reservations, shared cap, dedupe
+- 🔍 **discovery/ranking** — 3 modes, filters, deterministic ordering
+- 🧠 **AI modules** — JSON validation, hooks/CTA, SEO
+- 📲 **Telegram delivery** — all HTTP failure modes, retries,
+  uncertain reconciliation, no duplicate uploads
+- ⏰ **scheduler** — simulated clock: noon=1, 15:00=2, 18:00=3,
+  no 4th video, downtime/rollover/concurrency
+- 🎞️ **video pipeline** — with **real FFmpeg**: captions, editor,
+  black/frozen/resolution/duration validation
+- 🔐 **updater** — RFC 8032 Ed25519 vectors, signed manifests,
+  process lock, launcher offline commands
+- 🧬 **end-to-end** — DISCOVERED → READY offline; full run against a
+  **public GitHub repository**; READY → DELIVERED with slot claiming
 
-Ollama inference, Piper voice synthesis, Playwright/Chromium capture,
-NVIDIA NVENC, systemd timers and real Telegram credentials cannot run in
-a headless sandbox. Each is covered by deterministic fakes at its
-boundary; `shortforge doctor`, `test-ollama`, `test-voice` and
-`test-telegram` verify the real integrations on your machine.
-
----
-
-## Troubleshooting
-
-See **[docs/troubleshooting.md](docs/troubleshooting.md)** for: Ollama
-connection failures, Piper voice setup, Playwright/Chromium download,
-ffmpeg/NVENC fallback, Telegram error codes (400/401/403/413/429/5xx),
-rate limits, disk space, blocked slots and recovery, systemd logs, and
-update/rollback failures.
+> [!NOTE]
+> **Known-untestable in CI** (implemented, exercised via mocks):
+> Ollama inference, Piper voice synthesis, Playwright/Chromium
+> capture, NVIDIA NVENC, systemd timers and real Telegram credentials
+> cannot run in a headless sandbox. Each is covered by deterministic
+> fakes at its boundary; `shortforge doctor`, `test-ollama`,
+> `test-voice` and `test-telegram` verify the **real** integrations
+> on your machine.
 
 ---
 
-## Uninstall
+## 🩺 Troubleshooting
+
+See **[docs/troubleshooting.md](docs/troubleshooting.md)** for:
+Ollama connection failures, Piper voice setup, Playwright/Chromium
+download, ffmpeg/NVENC fallback, Telegram error codes
+(400/401/403/413/429/5xx), rate limits, disk space, stuck or blocked
+slots and recovery, systemd logs, and update/rollback failures.
+
+---
+
+## 🗑️ Uninstall
 
 ```bash
 ./uninstall.sh                # code/venv/shim/systemd; keeps your data
@@ -250,6 +326,9 @@ update/rollback failures.
 ./uninstall.sh --purge-db     # also delete repo-local shortforge.db
 ```
 
-## License
+---
 
-[MIT](LICENSE)
+## 📄 License
+
+[MIT](LICENSE) — made with ❤️ by
+[Dinesh Pathro](https://github.com/mrdineshpathro)

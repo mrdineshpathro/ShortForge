@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shortforge"
-version = "2.1.0"
+version = "2.1.1"
 description = "Fully automated YouTube Shorts pipeline: GitHub discovery -> local Ollama analysis -> Piper TTS -> FFmpeg edit -> Telegram delivery."
 readme = "README.md"
 requires-python = ">=3.10"

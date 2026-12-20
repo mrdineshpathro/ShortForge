@@ -29,6 +29,14 @@ EOF
 info "Repository : $REPO_DIR"
 info "Stable home: $SF_HOME"
 
+# Termux (Android) — drives platform-specific decisions below
+IS_TERMUX=0
+case "${PREFIX:-}" in *com.termux*) IS_TERMUX=1 ;; esac
+[ -d /data/data/com.termux ] && IS_TERMUX=1
+if [ "$IS_TERMUX" = 1 ]; then
+    info "Platform   : Termux (Android) — see docs/termux.md"
+fi
+
 # --- 1. stable launcher tree (outside versioned app) ------------------------
 mkdir -p "$SF_HOME"/{releases,backups,config,data,output,logs}
 info "Stable home ready ($SF_HOME)"
@@ -51,7 +59,11 @@ info "Installing dependencies (requirements.txt)…"
 info "Dependencies installed."
 
 # --- 4. Playwright browser (screen recording of real GitHub pages) ----------
-if ! "$VENV_PY" -c "import playwright" >/dev/null 2>&1; then
+if [ "$IS_TERMUX" = 1 ]; then
+    warn "Termux: Chromium cannot run natively on Android — skipping download."
+    warn "  Use CAPTURE_BACKEND=cdp + PLAYWRIGHT_CDP_ENDPOINT=http://<pc>:9222"
+    warn "  to record through a browser on your LAN (docs/termux.md)."
+elif ! "$VENV_PY" -c "import playwright" >/dev/null 2>&1; then
     warn "playwright module missing — screen recording will be unavailable."
 else
     if [ ! -d "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" ] \
@@ -69,7 +81,11 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
     info "ffmpeg/ffprobe found."
 else
     warn "ffmpeg/ffprobe not on PATH."
-    warn "  Kali/Debian: sudo apt install ffmpeg"
+    if [ "$IS_TERMUX" = 1 ]; then
+        warn "  Termux: pkg install ffmpeg"
+    else
+        warn "  Kali/Debian: sudo apt install ffmpeg"
+    fi
     warn "  (required for editing and validation)"
 fi
 
@@ -78,7 +94,12 @@ if command -v ollama >/dev/null 2>&1; then
     info "ollama found."
 else
     warn "ollama not found — required for analysis/script/SEO."
-    warn "  Install: https://ollama.com/download  then: ollama pull qwen2.5:3b"
+    if [ "$IS_TERMUX" = 1 ]; then
+        warn "  Termux has no native Ollama — point OLLAMA_BASE_URL at"
+        warn "  your PC's Ollama (http://<pc>:11434), see docs/termux.md."
+    else
+        warn "  Install: https://ollama.com/download  then: ollama pull qwen2.5:3b"
+    fi
 fi
 
 # --- 7. Piper voice model ---------------------------------------------------
@@ -88,6 +109,11 @@ if ls "$PIPER_DIR"/*.onnx >/dev/null 2>&1; then
 else
     warn "No Piper voice model found (looked in $PIPER_DIR)."
     warn "  shortforge test-voice prints exact download commands."
+    if [ "$IS_TERMUX" = 1 ]; then
+        warn "  Termux: Piper's phonemizer wheels are glibc-only — use"
+        warn "  TTS_ENGINE=espeak (pkg install espeak-ng) or TTS_COMMAND"
+        warn "  pointing at Piper on your PC (docs/termux.md)."
+    fi
 fi
 
 # --- 8. .env ----------------------------------------------------------------
@@ -118,10 +144,18 @@ chmod +x "$SHIM"
 info "Command installed: $SHIM"
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "Add $BIN_DIR to PATH:  export PATH=\"\$PATH:$BIN_DIR\"" ;;
+    *)
+        if [ "$IS_TERMUX" = 1 ] && [ -f "$HOME/.bashrc" ]; then
+            grep -Fq "$BIN_DIR" "$HOME/.bashrc" 2>/dev/null \
+                || { echo "export PATH=\"\$PATH:$BIN_DIR\"" >> "$HOME/.bashrc"
+                     info "Added $BIN_DIR to ~/.bashrc"; }
+        else
+            warn "Add $BIN_DIR to PATH:  export PATH=\"\$PATH:$BIN_DIR\""
+        fi
+        ;;
 esac
 
-# --- 10. systemd user units -------------------------------------------------
+# --- 10. scheduler service (systemd, or termux-services on Android) ---------
 if command -v systemctl >/dev/null 2>&1 && [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" ]; then
     UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     mkdir -p "$UNIT_DIR"
@@ -135,6 +169,27 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "${XDG_CONFIG_HOME:-$HOME/.confi
     systemctl --user enable --now shortforge.timer 2>/dev/null \
         && info "systemd user timer enabled (shortforge.timer)." \
         || warn "Could not enable systemd timer (non-fatal)."
+elif [ "$IS_TERMUX" = 1 ]; then
+    if command -v sv >/dev/null 2>&1; then
+        SV_DIR="$PREFIX/etc/sv/shortforge"
+        mkdir -p "$SV_DIR"
+        sed "s|@REPO_DIR@|$REPO_DIR|g" "$REPO_DIR/termux/shortforge.run" \
+            > "$SV_DIR/run"
+        chmod +x "$SV_DIR/run"
+        if command -v sv-enable >/dev/null 2>&1; then
+            sv-enable shortforge 2>/dev/null \
+                && info "termux-services unit installed + enabled." \
+                || warn "Installed; enable with: sv-enable shortforge"
+        else
+            sv up shortforge 2>/dev/null \
+                && info "termux-services unit installed (sv up shortforge)." \
+                || warn "Start later with: sv up shortforge"
+        fi
+    else
+        warn "termux-services not installed — boot persistence unavailable."
+        warn "  pkg install termux-services   (then re-run ./install.sh)"
+        warn "  Manual start: shortforge start  (hold termux-wake-lock!)"
+    fi
 else
     info "systemd user session not available — skip timer install."
 fi
@@ -155,3 +210,9 @@ info "  1. edit $REPO_DIR/.env   (Telegram + GitHub keys)"
 info "  2. shortforge setup        (voices, browser, connectivity)"
 info "  3. shortforge doctor       (full health check)"
 info "  4. shortforge start        (24/7 scheduler)"
+if [ "$IS_TERMUX" = 1 ]; then
+    info "Termux extras:"
+    info "  termux-wake-lock              before starting (anti-Doze)"
+    info "  unrestricted battery for Termux app (Android settings)"
+    info "  full Android guide: docs/termux.md"
+fi

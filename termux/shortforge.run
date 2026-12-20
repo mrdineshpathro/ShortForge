@@ -1,0 +1,10 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# ShortForge runit service for termux-services (docs/termux.md).
+# install.sh places this at $PREFIX/etc/sv/shortforge/run.
+exec 2>&1
+cd "@REPO_DIR@" || exit 1
+export PATH="$HOME/.local/bin:$PATH"
+# Keep the device awake while the scheduler runs (Android Doze would
+# otherwise suspend jobs mid-flight).
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock
+exec "@REPO_DIR@/.venv/bin/python" "@REPO_DIR@/shortforge_launcher.py" start

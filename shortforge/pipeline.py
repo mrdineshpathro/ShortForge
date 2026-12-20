@@ -188,8 +188,18 @@ class Pipeline:
         self.db.set_stage(job_id, Stage.SCRIPT_GENERATED,
                           script=script.text, output_dir=str(out_dir))
 
+    def _voice_backend(self):
+        """Piper by default; espeak/TTS_COMMAND on platforms where the
+        Piper phonemizer cannot install (Termux) or for LAN setups."""
+        from .tts.piper_voice import PiperVoice
+
+        if self.cfg.tts_command.strip() or self.cfg.tts_engine == "espeak":
+            from .tts.alt_voice import AltVoice
+            return AltVoice(self.cfg)
+        return PiperVoice(self.cfg)
+
     def _do_voice(self, job: dict[str, Any]) -> None:
-        from .tts.piper_voice import PiperVoice, duration_ok
+        from .tts.piper_voice import duration_ok
 
         job_id = int(job["id"])
         script_data = self._load(job_id, "script") or {}
@@ -206,7 +216,7 @@ class Pipeline:
             raise PipelineError("Empty script — cannot synthesize voice")
 
         out_dir = self.output_dir_for(self.cfg, job["full_name"])
-        voice = PiperVoice(self.cfg)
+        voice = self._voice_backend()
 
         result: VoiceResult | None = None
         attempts = 0

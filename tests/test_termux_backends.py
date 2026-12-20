@@ -266,3 +266,148 @@ def test_install_and_termux_scripts_parse():
                    check=True, capture_output=True, timeout=30)
     subprocess.run(["sh", "-n", str(ROOT / "termux" / "shortforge.run")],
                    check=True, capture_output=True, timeout=30)
+    subprocess.run(["bash", "-n",
+                    str(ROOT / "termux" / "proot-setup.sh")],
+                   check=True, capture_output=True, timeout=30)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: card backend, proot script, watchdog
+# ---------------------------------------------------------------------------
+def test_config_accepts_card_backend():
+    from shortforge.config import Config, ConfigError, \
+        resolve_capture_backend
+
+    assert Config(capture_backend="card").capture_backend == "card"
+    assert resolve_capture_backend(Config(
+        capture_backend="card")) == "card"
+    # auto NEVER picks card (offline preview is opt-in only)
+    assert resolve_capture_backend(Config()) == "local"
+    assert resolve_capture_backend(Config(
+        playwright_cdp_endpoint="http://pc:9222")) == "cdp"
+    with pytest.raises(ConfigError):
+        Config(capture_backend="poster")
+
+
+def test_recorder_dispatches_to_card(cfg, monkeypatch, tmp_path):
+    from shortforge.capture.recorder import GitHubRecorder
+
+    card_cfg = dataclasses.replace(cfg, capture_backend="card")
+    rec = GitHubRecorder(card_cfg)
+    called = {}
+
+    def fake_card(cand, analysis, out_path, **kw):
+        called["card"] = True
+        return out_path
+
+    monkeypatch.setattr(rec, "_record_card", fake_card)
+    out = tmp_path / "rec.webm"
+    got = rec._record_once(None, None, out, timestamps=None,
+                           narration_duration=40.0, progress=None)
+    assert called.get("card") and got == out
+
+
+def test_wrap_text_limits_and_truncates():
+    from shortforge.capture.card_renderer import wrap_text
+
+    lines = wrap_text("word " * 40, width=20, max_lines=3)
+    assert len(lines) <= 3
+    assert all(len(line) <= 25 for line in lines)
+    assert wrap_text("") == []
+    short = wrap_text("tiny description", width=30, max_lines=4)
+    assert short == ["tiny description"]
+
+
+@pytest.mark.skipif(not FFMPEG, reason="ffmpeg/ffprobe not available")
+def test_build_card_e2e(tmp_path):
+    """Metadata card -> real 1080x1920 webm the pipeline can consume."""
+    from shortforge.capture.card_renderer import build_card
+    from shortforge.config import detect_font_file
+    from shortforge.hardware import find_tool
+    from shortforge.models import RepoAnalysis, RepoCandidate
+
+    cand = RepoCandidate(
+        github_id=42, full_name="example/cool-tool",
+        html_url="https://github.com/example/cool-tool",
+        description="A tool that does many useful things for developers "
+                    "who care about security and speed every day.",
+        stars=1234, language="Python",
+        topics=["security", "cli", "python", "automation"],
+    )
+    analysis = RepoAnalysis(
+        full_name="example/cool-tool",
+        summary="Cool Tool scans dependencies and reports known issues "
+                "locally without sending data anywhere.",
+    )
+    out = tmp_path / "recording.webm"
+    result = build_card(cand, analysis, out, duration=3.0,
+                        font_file=detect_font_file())
+    assert result == out and out.stat().st_size > 1024
+
+    probe = find_tool("ffprobe")
+    dur = subprocess.run(
+        [probe, "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(out)],
+        capture_output=True, text=True, timeout=30, check=True,
+    ).stdout.strip()
+    assert 2.0 <= float(dur) <= 4.0
+
+
+def test_watchdog_quiet_when_running(cfg, monkeypatch):
+    import shortforge.cli as cli
+    from argparse import Namespace
+    from shortforge.update.updater import ProcessLock
+
+    monkeypatch.setattr(cli, "_scheduler_running", lambda: True)
+
+    def must_not_restart(_cfg):
+        raise AssertionError("watchdog must not restart a live scheduler")
+
+    monkeypatch.setattr(cli, "_restart_scheduler", must_not_restart)
+    assert cli.cmd_watchdog(Namespace(check=False)) == 0
+
+
+def test_watchdog_restarts_when_down(cfg, monkeypatch):
+    import shortforge.cli as cli
+    from argparse import Namespace
+
+    monkeypatch.setattr(cli, "_scheduler_running", lambda: False)
+    restarted = {}
+    monkeypatch.setattr(
+        cli, "_restart_scheduler",
+        lambda c: restarted.setdefault("yes", True) or True)
+    assert cli.cmd_watchdog(Namespace(check=False)) == 0
+    assert restarted.get("yes")
+
+
+def test_watchdog_check_exit_codes(cfg, monkeypatch):
+    import shortforge.cli as cli
+    from argparse import Namespace
+
+    monkeypatch.setattr(cli, "_scheduler_running", lambda: True)
+    assert cli.cmd_watchdog(Namespace(check=True)) == 0
+    monkeypatch.setattr(cli, "_scheduler_running", lambda: False)
+    assert cli.cmd_watchdog(Namespace(check=True)) == 3
+
+
+def test_watchdog_lock_probe_reflects_real_lock(cfg):
+    """The probe must agree with the actual ProcessLock state."""
+    import shortforge.cli as cli
+    from shortforge.update.updater import ProcessLock
+
+    lock = ProcessLock()
+    assert lock.acquire()          # simulate a live scheduler
+    try:
+        assert cli._scheduler_running() is True
+    finally:
+        lock.release()
+    assert cli._scheduler_running() is False
+
+
+def test_watchdog_is_launcher_offline_command():
+    """Must never take the launcher's process lock (deadlock)."""
+    import shortforge_launcher as launcher
+
+    assert "watchdog" in launcher.OFFLINE_COMMANDS
+    command, is_job = launcher._classify(["watchdog", "--check"])
+    assert command == "watchdog" and is_job is False

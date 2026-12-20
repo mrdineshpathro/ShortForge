@@ -45,9 +45,11 @@ HANDOFF_ENV = "SHORTFORGE_LAUNCHER_HANDOFF"
 PENDING_MARKER = "pending-job.json"
 
 # Commands that must work offline, without the update service.
+# `watchdog` must stay offline: it probes the very process lock the
+# launcher would otherwise take (deadlock if it were a job command).
 OFFLINE_COMMANDS = {
     "help", "-h", "--help", "version", "--version", "-V",
-    "status", "logs", "stop", "doctor",
+    "status", "logs", "stop", "doctor", "watchdog",
 }
 
 # Commands that start real work (must pass the update check first).
@@ -127,7 +129,7 @@ def _print_version() -> int:
     if release_dir and (release_dir / "VERSION").exists():
         release_version = (release_dir / "VERSION").read_text(
             encoding="utf-8").strip()
-    print("ShortForge launcher: 2.2.0 (stable, update-before-start)")
+    print("ShortForge launcher: 2.3.0 (stable, update-before-start)")
     print(f"app: {app_version} (checkout at {LAUNCHER_DIR})")
     print(f"active release: {release_version}")
     return 0

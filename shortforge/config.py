@@ -64,8 +64,11 @@ def is_termux() -> bool:
 
 def resolve_capture_backend(cfg: "Config") -> str:
     """Effective capture backend: explicit setting wins; `auto` prefers
-    a configured CDP endpoint (Termux/LAN browser), else local."""
-    if cfg.capture_backend in ("local", "cdp"):
+    a configured CDP endpoint (Termux/LAN browser), else local.
+
+    `card` is NEVER chosen by `auto` — the offline preview renderer is
+    strictly opt-in (it is not a live-page recording)."""
+    if cfg.capture_backend != "auto":
         return cfg.capture_backend
     return "cdp" if cfg.playwright_cdp_endpoint else "local"
 
@@ -261,9 +264,9 @@ class Config:
                 "(target WAV path), e.g. "
                 "'ssh pc piper --output-file {wav} < {txt}'."
             )
-        if self.capture_backend not in {"auto", "local", "cdp"}:
+        if self.capture_backend not in {"auto", "local", "cdp", "card"}:
             raise ConfigError(
-                f"CAPTURE_BACKEND must be auto|local|cdp, "
+                f"CAPTURE_BACKEND must be auto|local|cdp|card, "
                 f"got {self.capture_backend!r}"
             )
         if self.playwright_cdp_endpoint and not \

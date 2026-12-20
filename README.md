@@ -151,9 +151,12 @@ shortforge start        # 🚀 24/7 scheduler
 ShortForge runs natively on Termux — FFmpeg editing and the full
 scheduler on your phone, with Ollama / Piper / Chromium offloaded to
 your PC over the LAN (`OLLAMA_BASE_URL`, `TTS_COMMAND`,
-`CAPTURE_BACKEND=cdp`). See **[docs/termux.md](docs/termux.md)** for
-the Android setup guide, Doze/wake-lock handling and the device
-checklist.
+`CAPTURE_BACKEND=cdp`), an **offline card renderer**
+(`CAPTURE_BACKEND=card`), a **15-minute watchdog** that revives the
+scheduler after task-killers, and **proot full-parity**
+(`termux/proot-setup.sh` — everything local, no PC). See
+**[docs/termux.md](docs/termux.md)** for the Android setup guide,
+Doze/wake-lock handling and the device checklist.
 
 ---
 

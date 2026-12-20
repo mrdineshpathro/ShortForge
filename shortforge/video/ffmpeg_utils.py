@@ -122,11 +122,17 @@ def convert_recording(src: Path, dst: Path, *, fps: int = 30,
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},fps={fps},format=yuv420p"
     )
-    run_ffmpeg([
-        "-i", str(src),
-        "-vf", vf,
-        "-c:v", codec, *extra,
-        "-an", "-movflags", "+faststart",
-        str(dst),
-    ], timeout=timeout)
+    head = ["-i", str(src), "-vf", vf]
+    tail = ["-an", "-movflags", "+faststart", str(dst)]
+    try:
+        run_ffmpeg([*head, "-c:v", codec, *extra, *tail], timeout=timeout)
+    except FfmpegError as exc:
+        # Same resilience as VideoEditor.render: a broken/absent NVENC
+        # device must never block the pipeline — fall back to libx264.
+        if codec == "libx264":
+            raise
+        log.warning("Hardware encode failed (%s); "
+                    "retrying convert with libx264", exc)
+        codec, extra = "libx264", ["-preset", "fast", "-crf", "21"]
+        run_ffmpeg([*head, "-c:v", codec, *extra, *tail], timeout=timeout)
     return dst

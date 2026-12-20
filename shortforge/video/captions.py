@@ -44,7 +44,10 @@ class CaptionChunk:
 
 
 def _split_words(text: str) -> list[str]:
-    return re.findall(r"[A-Za-z0-9'+#]+|[.,!?;:]", text)
+    # Split on whitespace/punctuation instead of matching word chars:
+    # Python's \w excludes combining marks (Devanagari/Tamil matras),
+    # which would shatter localized words into single letters.
+    return re.findall(r"[^\s.,!?;:।]+|[.,!?;:।]", text)
 
 
 def _word_spans(seg: AudioSegment) -> list[tuple[str, float, float]]:
@@ -68,10 +71,11 @@ def build_chunks(segments: list[AudioSegment],
                  keywords: list[str] | None = None) -> list[CaptionChunk]:
     """Chunk words into 3-6 word captions timed from real audio."""
     kw = {k.lower() for k in (keywords or [])}
-    # also allow single words from keyword phrases
+    # also allow single words from keyword phrases (Unicode-safe so a
+    # Latin key-term still highlights inside a Devanagari script)
     kw_words = set()
     for k in kw:
-        kw_words.update(re.findall(r"[a-z0-9+#]+", k))
+        kw_words.update(re.findall(r"[^\W\d_]+[+#\d]*", k, re.UNICODE))
 
     spans: list[tuple[str, float, float]] = []
     for seg in segments:

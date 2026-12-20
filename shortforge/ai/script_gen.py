@@ -47,6 +47,63 @@ CTA_BY_CATEGORY = {
     ),
 }
 
+# Translated CTAs for β localized runs (channel name stays Latin).
+CTA_BY_LANGUAGE: dict[str, dict[str, str]] = {
+    "hi": {
+        "cybersecurity": (
+            "अगर आपको और हैकिंग टूल्स चाहिए, तो मेरा YouTube चैनल "
+            "GithubHacker सब्सक्राइब करें।"
+        ),
+        "ai": (
+            "अगर आपको ऐसे AI टूल्स चाहिए जो आप खुद चला सकें, तो मेरा "
+            "YouTube चैनल GithubHacker सब्सक्राइब करें।"
+        ),
+        "hardware": (
+            "अगर आपको हार्डवेयर प्रोजेक्ट्स चाहिए, तो मेरा YouTube चैनल "
+            "GithubHacker सब्सक्राइब करें।"
+        ),
+        "linux": (
+            "अगर आपको और Linux टूल्स चाहिए, तो मेरा YouTube चैनल "
+            "GithubHacker सब्सक्राइब करें।"
+        ),
+        "developer-tools": (
+            "अगर आपको और डेवलपर टूल्स चाहिए, तो मेरा YouTube चैनल "
+            "GithubHacker सब्सक्राइब करें।"
+        ),
+    },
+    "ta": {
+        "cybersecurity": (
+            "மேலும் ஹேக்கிங் கருவிகள் வேண்டுமானால், என் YouTube சேனலான "
+            "GithubHacker-ஐ சந்தா செய்யுங்கள்."
+        ),
+        "ai": (
+            "நீங்களே இயக்கக்கூடிய AI கருவிகள் வேண்டுமானால், என் YouTube "
+            "சேனலான GithubHacker-ஐ சந்தா செய்யுங்கள்."
+        ),
+        "hardware": (
+            "ஹார்ட்வேர் திட்டங்கள் வேண்டுமானால், என் YouTube சேனலான "
+            "GithubHacker-ஐ சந்தா செய்யுங்கள்."
+        ),
+        "linux": (
+            "மேலும் Linux கருவிகள் வேண்டுமானால், என் YouTube சேனலான "
+            "GithubHacker-ஐ சந்தா செய்யுங்கள்."
+        ),
+        "developer-tools": (
+            "மேலும் டெவலப்பர் கருவிகள் வேண்டுமானால், என் YouTube சேனலான "
+            "GithubHacker-ஐ சந்தா செய்யுங்கள்."
+        ),
+    },
+}
+
+
+def cta_for(category: str, language: str = "en") -> str:
+    """Category CTA in the narration language (falls back per level)."""
+    if language in CTA_BY_LANGUAGE:
+        table = CTA_BY_LANGUAGE[language]
+        return table.get(category, table["developer-tools"])
+    return CTA_BY_CATEGORY.get(category, CTA_BY_CATEGORY["developer-tools"])
+
+
 SYSTEM_PROMPT = """\
 You write voiceover scripts for 40-second YouTube Shorts about GitHub
 repositories. Your style: natural conversational English, high retention,
@@ -61,9 +118,39 @@ Hard rules for the spoken text:
 - Exactly the sentences that should be spoken, nothing else.
 """
 
+# --- narration language (v2.6.0, β: en | hi | ta) --------------------------
+LANGUAGE_NAMES = {
+    "en": "English",
+    "hi": "Hindi in Devanagari script",
+    "ta": "Tamil script",
+}
+SUPPORTED_LANGUAGES = tuple(LANGUAGE_NAMES)
+
+
+def language_name(cfg: Config) -> str:
+    return LANGUAGE_NAMES.get(cfg.language, "English")
+
+
+def language_note(cfg: Config) -> str:
+    """Extra instruction appended to every prompt for non-English runs."""
+    if cfg.language == "en":
+        return ""
+    return (
+        f"\nLANGUAGE: Write the entire spoken text in "
+        f"{language_name(cfg)}. Keep repository names, code "
+        "identifiers, programming terms and the channel name "
+        "'GithubHacker' in Latin script."
+    )
+
+
+def system_prompt(cfg: Config) -> str:
+    return SYSTEM_PROMPT + language_note(cfg)
+
 
 def count_words(text: str) -> int:
-    return len(re.findall(r"[A-Za-z0-9'+#]+", text))
+    # Split-on-separators (not \w): combining marks in Devanagari/
+    # Tamil are not word characters and would shatter word counts.
+    return len(re.findall(r"[^\s.,!?;:।]+", text))
 
 
 def _clean_spoken(text: str) -> str:
@@ -132,9 +219,10 @@ def generate_hooks(cfg: Config, ollama: OllamaClient,
         "words, that makes a viewer stop scrolling. No markdown, no emoji."
         + avoid
         + "\n\nFACTS:\n" + _facts_block(analysis)
+        + language_note(cfg)
     )
     data = ollama.generate_json(
-        prompt, schema=HOOK_SCHEMA, system=SYSTEM_PROMPT,
+        prompt, schema=HOOK_SCHEMA, system=system_prompt(cfg),
         temperature=0.9, num_predict=300,
     )
     hooks = [_clean_spoken(h) for h in data["hooks"] if isinstance(h, str)]
@@ -142,11 +230,25 @@ def generate_hooks(cfg: Config, ollama: OllamaClient,
     if len(hooks) < 3:
         # Deterministic fallback keeps the pipeline alive.
         name = analysis.full_name.split("/")[-1]
-        fallbacks = [
-            f"This GitHub project just made {analysis.key_terms[0] if analysis.key_terms else name} ridiculously easy.",
-            f"Nobody is talking about {name}, and it solves a problem you definitely have.",
-            f"Here is a tool that does in one command what used to take hours.",
-        ]
+        term = analysis.key_terms[0] if analysis.key_terms else name
+        if cfg.language == "hi":
+            fallbacks = [
+                f"यह GitHub प्रोजेक्ट {term} को बेहद आसान बना देता है।",
+                f"कोई बात नहीं कर रहा {name} के बारे में, और यह एक असली समस्या हल करता है।",
+                "यह टूल एक कमांड में वह कर देता है जिसमें पहले घंटे लगते थे।",
+            ]
+        elif cfg.language == "ta":
+            fallbacks = [
+                f"இந்த GitHub திட்டம் {term}-ஐ மிக எளிதாக்குகிறது.",
+                f"{name} பற்றி யாரும் பேசவில்லை; இது உண்மையான பிரச்சினையைத் தீர்க்கிறது.",
+                "மணிநேரம் எடுத்த வேலையை ஒரே கமாண்டில் இது செய்துவிடும்.",
+            ]
+        else:
+            fallbacks = [
+                f"This GitHub project just made {term} ridiculously easy.",
+                f"Nobody is talking about {name}, and it solves a problem you definitely have.",
+                f"Here is a tool that does in one command what used to take hours.",
+            ]
         while len(hooks) < 3:
             hooks.append(fallbacks[len(hooks)])
     return hooks[:3]
@@ -165,7 +267,7 @@ def pick_strongest_hook(cfg: Config, ollama: OllamaClient,
     )
     try:
         data = ollama.generate_json(
-            prompt, schema=JUDGE_SCHEMA, system=SYSTEM_PROMPT,
+            prompt, schema=JUDGE_SCHEMA, system=system_prompt(cfg),
             temperature=0.2, num_predict=200,
         )
         idx = int(data.get("selected_index", 0))
@@ -181,7 +283,7 @@ def generate_script(cfg: Config, ollama: OllamaClient,
                     recent_hooks: list[str] | None = None) -> GeneratedScript:
     """Full script generation: hooks -> selection -> body -> verification."""
     category = analysis.category
-    cta = CTA_BY_CATEGORY.get(category, CTA_BY_CATEGORY["developer-tools"])
+    cta = cta_for(category, cfg.language)
     target_words = (WORD_MIN + WORD_MAX) // 2  # aim mid-range ~92
 
     hooks = generate_hooks(cfg, ollama, analysis, recent_hooks)
@@ -201,15 +303,16 @@ def generate_script(cfg: Config, ollama: OllamaClient,
         "different.\n"
         "5. End with EXACTLY this call to action (verbatim):\n"
         f"   \"{cta}\"\n\n"
-        "Rules: natural spoken English, short powerful sentences, no "
-        "unnecessary intro, no fabricated claims, no emoji/markdown/URLs/"
-        "stage directions. Return JSON " + json.dumps(
+        f"Rules: natural spoken {language_name(cfg)}, short powerful "
+        "sentences, no unnecessary intro, no fabricated claims, no "
+        "emoji/markdown/URLs/stage directions. Return JSON " + json.dumps(
             {"script": "...", "cta": cta}
         ) + ".\n\nFACTS:\n" + _facts_block(analysis)
+        + language_note(cfg)
     )
 
     data = ollama.generate_json(
-        body_prompt, schema=SCRIPT_SCHEMA, system=SYSTEM_PROMPT,
+        body_prompt, schema=SCRIPT_SCHEMA, system=system_prompt(cfg),
         temperature=0.75, num_predict=700,
     )
     script = _clean_spoken(data.get("script", ""))
@@ -223,7 +326,7 @@ def generate_script(cfg: Config, ollama: OllamaClient,
             + f"\n\nYour last script was {words} words; make it clearly "
             f"{direction} so it lands between {WORD_MIN} and {WORD_MAX} "
             "words while keeping the same structure and verbatim CTA.",
-            schema=SCRIPT_SCHEMA, system=SYSTEM_PROMPT,
+            schema=SCRIPT_SCHEMA, system=system_prompt(cfg),
             temperature=0.6, num_predict=700,
         )
         candidate = _clean_spoken(retry.get("script", ""))
@@ -268,7 +371,7 @@ def _verify_claims(cfg: Config, ollama: OllamaClient,
     )
     try:
         data = ollama.generate_json(
-            prompt, schema=VERIFY_SCHEMA, system=SYSTEM_PROMPT,
+            prompt, schema=VERIFY_SCHEMA, system=system_prompt(cfg),
             temperature=0.2, num_predict=800,
         )
     except Exception as exc:  # noqa: BLE001 - verification is best-effort
@@ -289,7 +392,8 @@ def recent_hook_openings(scripts: list[str], limit: int = 8) -> list[str]:
     for s in scripts:
         if not s:
             continue
-        first = re.split(r"(?<=[.!?])\s+", s.strip())[0]
+        # .!? plus the Hindi danda (।) for localized scripts
+        first = re.split(r"(?<=[.!?।])\s+", s.strip())[0]
         if first:
             out.append(first)
     return out[:limit]

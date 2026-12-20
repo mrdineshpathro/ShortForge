@@ -160,13 +160,17 @@ def generate_seo_bundle(cfg: Config, ollama: OllamaClient,
 def generate_thumbnail_prompt(cfg: Config, ollama: OllamaClient,
                               analysis: RepoAnalysis) -> str:
     """Unique image-generation prompt grounded in the repo's purpose."""
+    from .script_gen import language_name
+
     prompt = (
         "Write ONE image-generation prompt for a YouTube Shorts thumbnail "
         "about this repository.\n"
         f"Repository purpose: {analysis.what_it_does}\n"
         f"Key visual idea from features: "
         f"{'; '.join(analysis.interesting_features[:3])}\n"
-        f"Key terms: {', '.join(analysis.key_terms[:5])}\n\n"
+        f"Key terms: {', '.join(analysis.key_terms[:5])}\n"
+        f"Any words rendered inside the image must be in "
+        f"{language_name(cfg)}; keep code identifiers Latin.\n\n"
         + THUMB_STYLE
         + "\nReturn JSON {\"prompt\": \"...\"} where prompt is a single "
           "rich paragraph (80+ characters) an image model can render."

@@ -202,6 +202,24 @@ termux-job-scheduler -p       # list registered Android jobs
 
 ---
 
+## 6b. Hindi / Tamil narration (β)
+
+```dotenv
+LANGUAGE=hi        # or ta
+TTS_ENGINE=espeak  # on-device: espeak-ng picks the voice via -v hi / -v ta
+```
+
+- **Piper (LAN PC or proot):** download the matching voice —
+  `python3 -m piper.download_voices hi_IN-pratham-medium` (Tamil:
+  `ta_IN-rasa_female-medium`) — then set `PIPER_VOICE` to its `.onnx`
+  path. `shortforge doctor` flags a **MISMATCH** if the voice prefix
+  doesn't match `LANGUAGE`.
+- **Fonts:** DejaVu has no Devanagari/Tamil glyphs — set `FONT_FILE`
+  to Noto Sans Devanagari / Noto Sans Tamil (or Lohit) or captions
+  will render as boxes.
+- SEO metadata (titles/tags) stays **English on purpose** — GitHub
+  key terms drive discoverability.
+
 ## 7. Full parity via proot (no PC at all)
 
 Native Termux offloads Ollama/Piper/Chromium to a PC. If you want

@@ -51,6 +51,9 @@ subscriptions, no YouTube publishing.**
 - 🎨 **Themes & digest** — `THEME=dark|light|ocean` (+`ACCENT_COLOR`)
   restyles cards, captions and watermark; opt-in weekly Telegram
   digest, manual any time with `stats --send`
+- 🌐 **Localization β** — `LANGUAGE=en|hi|ta`: Hindi/Tamil scripts,
+  CTAs and TTS routing (espeak `-v`, Piper `hi_IN`/`ta_IN` voices);
+  Unicode captions + matching fonts documented honestly
 
 ---
 

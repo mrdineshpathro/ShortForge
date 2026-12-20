@@ -68,12 +68,16 @@ def apply_pronunciation(text: str) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split into sentence units for natural pause control."""
+    """Split into sentence units for natural pause control.
+
+    Splits after . ! ? and the Hindi danda (।) so localized scripts
+    get the same per-sentence timing as English ones.
+    """
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return []
-    # Split after . ! ? but keep abbreviations intact (they were mapped).
-    parts = re.split(r"(?<=[.!?])\s+", text)
+    # Split after . ! ? । but keep abbreviations intact (they were mapped).
+    parts = re.split(r"(?<=[.!?।])\s+", text)
     return [p.strip() for p in parts if p.strip()]
 
 

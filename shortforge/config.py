@@ -208,6 +208,9 @@ class Config:
     theme: str = "dark"              # dark | light | ocean
     accent_color: str = ""           # optional #RRGGBB accent override
 
+    # Narration language (v2.6.0, β): spoken script + TTS voice code
+    language: str = "en"             # en | hi | ta
+
     # Weekly Telegram digest (opt-in, never sends by default)
     weekly_digest: bool = False
 
@@ -281,6 +284,10 @@ class Config:
             validate_theme(self.theme, self.accent_color)
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
+        if self.language not in {"en", "hi", "ta"}:
+            raise ConfigError(
+                f"LANGUAGE must be en|hi|ta (beta), got {self.language!r}"
+            )
         if self.playwright_cdp_endpoint and not \
                 self.playwright_cdp_endpoint.startswith(
                     ("ws://", "http://", "https://")):
@@ -450,6 +457,7 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         auto_send=_get_bool("AUTO_SEND", True),
         theme=(_get("THEME") or "dark").strip().lower(),
         accent_color=_get("ACCENT_COLOR").strip(),
+        language=(_get("LANGUAGE") or "en").strip().lower(),
         weekly_digest=_get_bool("WEEKLY_DIGEST", False),
         background_music=background_music,
         music_file=music,

@@ -249,7 +249,12 @@ class Pipeline:
 
     def _rewrite_for_duration(self, script: GeneratedScript,
                               actual: float) -> GeneratedScript:
-        from .ai.script_gen import count_words, _clean_spoken, CTA_BY_CATEGORY
+        from .ai.script_gen import (
+            _clean_spoken,
+            count_words,
+            language_name,
+            language_note,
+        )
 
         direction = "shorter" if actual > 42 else "longer"
         prompt = (
@@ -258,6 +263,8 @@ class Pipeline:
             f"{direction}: same structure, same verbatim CTA, no "
             "markdown/emoji/URLs, only facts from these claims:\n"
             + "\n".join(f"- {c}" for c in (script.cta and [script.cta] or []))
+            + f"\nWrite in {language_name(self.cfg)}."
+            + language_note(self.cfg)
         )
         try:
             data = self.ollama.generate_json(

@@ -204,6 +204,13 @@ class Config:
     capture_backend: str = "auto"    # auto | local | cdp
     playwright_cdp_endpoint: str = ""  # e.g. http://192.168.1.10:9222
 
+    # Presentation (v2.5.0)
+    theme: str = "dark"              # dark | light | ocean
+    accent_color: str = ""           # optional #RRGGBB accent override
+
+    # Weekly Telegram digest (opt-in, never sends by default)
+    weekly_digest: bool = False
+
     # Video
     video_width: int = 1080
     video_height: int = 1920
@@ -269,6 +276,11 @@ class Config:
                 f"CAPTURE_BACKEND must be auto|local|cdp|card, "
                 f"got {self.capture_backend!r}"
             )
+        from .theme import validate_theme
+        try:
+            validate_theme(self.theme, self.accent_color)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if self.playwright_cdp_endpoint and not \
                 self.playwright_cdp_endpoint.startswith(
                     ("ws://", "http://", "https://")):
@@ -436,6 +448,9 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         timezone_name=_get("TIMEZONE", "Asia/Kolkata"),
         upload_times=upload_times,
         auto_send=_get_bool("AUTO_SEND", True),
+        theme=(_get("THEME") or "dark").strip().lower(),
+        accent_color=_get("ACCENT_COLOR").strip(),
+        weekly_digest=_get_bool("WEEKLY_DIGEST", False),
         background_music=background_music,
         music_file=music,
         force_software_encoder=_get_bool("FORCE_SOFTWARE_ENCODER", False),

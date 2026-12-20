@@ -75,8 +75,24 @@ def build_card(cand: RepoCandidate,
                out_path: Path, *,
                duration: float = 40.0,
                font_file: str = "",
+               colors: dict[str, str] | None = None,
                progress: Callable[[str], None] | None = None) -> Path:
-    """Render the metadata card to `out_path` (webm, VP8)."""
+    """Render the metadata card to `out_path` (webm, VP8).
+
+    *colors* is a ``shortforge.theme`` palette; ``None`` = classic
+    GitHub dark (byte-identical to pre-theme output).
+    """
+    from ..theme import palette as theme_palette
+
+    # Local shadowing keeps the layout code readable; defaults are the
+    # original GitHub-dark constants above.
+    _pal = colors or theme_palette("dark")
+    BG = _pal["bg"]
+    ACCENT = _pal["accent"]
+    TEXT_PRIMARY = _pal["primary"]
+    TEXT_WHITE = _pal["white"]
+    TEXT_MUTED = _pal["muted"]
+
     ffmpeg = find_tool("ffmpeg")
     if not ffmpeg:
         raise CardError("ffmpeg not found — cannot render the card")

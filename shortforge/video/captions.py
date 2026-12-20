@@ -145,8 +145,15 @@ def _escape_ass(text: str) -> str:
 def build_ass(chunks: list[CaptionChunk], *, width: int = 1080,
               height: int = 1920, font: str = "DejaVu Sans",
               highlight_color: str = YELLOW,
-              font_file: str | None = None) -> str:
-    """Styled ASS subtitle file (burned in by the editor)."""
+              font_file: str | None = None,
+              primary_color: str = WHITE,
+              outline_color: str = BLACK) -> str:
+    """Styled ASS subtitle file (burned in by the editor).
+
+    ``primary_color``/``outline_color`` come from the active
+    ``THEME`` palette (ASS ``&HAABBGGRR`` format); defaults keep the
+    original white-on-black style.
+    """
     fontsize = 72
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -157,7 +164,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{font},{fontsize},{WHITE},{WHITE},{BLACK},&H80000000,-1,0,0,0,100,100,0,0,1,4,1,5,60,60,{SAFE_MARGIN_V},1
+Style: Caption,{font},{fontsize},{primary_color},{primary_color},{outline_color},&H80000000,-1,0,0,0,100,100,0,0,1,4,1,5,60,60,{SAFE_MARGIN_V},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -169,7 +176,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             bare = w.lower().strip(".,!?")
             if bare in {h.lower() for h in c.highlight_words}:
                 parts.append(r"{\c" + highlight_color + "}" + _escape_ass(w)
-                             + r"{\c&H00FFFFFF&}")
+                             + "{\\c" + primary_color + "}")
             else:
                 parts.append(_escape_ass(w))
         # manual line break for the 2-line limit
@@ -205,10 +212,18 @@ def write_srt(chunks: list[CaptionChunk], path: Path) -> Path:
 def build_captions(segments: list[AudioSegment], out_dir: Path,
                    keywords: list[str], *, width: int = 1080,
                    height: int = 1920, font_file: str = "",
-                   highlight: str = "yellow") -> tuple[Path, Path]:
-    """Write captions.ass + refined subtitles.srt; return both paths."""
+                   highlight: str = "yellow",
+                   colors: dict[str, str] | None = None
+                   ) -> tuple[Path, Path]:
+    """Write captions.ass + refined subtitles.srt; return both paths.
+
+    *colors* is a ``shortforge.theme`` palette (None = classic dark).
+    """
     chunks = build_chunks(segments, keywords)
-    color = NEON_GREEN if highlight == "green" else YELLOW
+    if colors and highlight != "green":
+        color = colors.get("ass_highlight", YELLOW)
+    else:
+        color = NEON_GREEN if highlight == "green" else YELLOW
     font_name = "DejaVu Sans"
     if font_file and Path(font_file).exists():
         # ASS uses the font's family name; DejaVu Sans Bold registers as such
@@ -216,7 +231,9 @@ def build_captions(segments: list[AudioSegment], out_dir: Path,
     ass_path = out_dir / "captions.ass"
     ass_path.write_text(
         build_ass(chunks, width=width, height=height, font=font_name,
-                  highlight_color=color, font_file=font_file or None),
+                  highlight_color=color, font_file=font_file or None,
+                  primary_color=(colors or {}).get("ass_primary", WHITE),
+                  outline_color=(colors or {}).get("ass_outline", BLACK)),
         encoding="utf-8",
     )
     srt_path = out_dir / "subtitles.srt"

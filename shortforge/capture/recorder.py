@@ -168,10 +168,13 @@ class GitHubRecorder:
 
         if progress:
             progress("Offline card mode — not a live-page recording")
+        from ..theme import palette
+
         return build_card(
             cand, analysis, out_path,
             duration=narration_duration or 40.0,
             font_file=self.cfg.font_file,
+            colors=palette(self.cfg.theme, self.cfg.accent_color),
             progress=progress,
         )
 

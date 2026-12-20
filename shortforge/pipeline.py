@@ -350,10 +350,13 @@ class Pipeline:
                 ]
             highlight = "green" if analysis.category in ("ai", "hardware") \
                 else "yellow"
+            from .theme import palette as theme_palette
             ass_path, srt_path = build_captions(
                 segments, out_dir, analysis.key_terms,
                 width=self.cfg.video_width, height=self.cfg.video_height,
                 font_file=self.cfg.font_file, highlight=highlight,
+                colors=theme_palette(self.cfg.theme,
+                                     self.cfg.accent_color),
             )
 
             final = out_dir / "final_short.mp4"

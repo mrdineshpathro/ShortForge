@@ -436,6 +436,12 @@ class SchedulerRunner:
                     )
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
                 log.error("Scheduler tick failed: %s", exc)
+            # Weekly digest (opt-in WEEKLY_DIGEST=on; no-op otherwise)
+            try:
+                from ..digest import send_weekly_digest
+                send_weekly_digest(self.cfg, self.db)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Weekly digest check failed: %s", exc)
             # Sleep until the next interesting moment (or interval).
             self.clock.sleep(self._seconds_to_next_event())
 

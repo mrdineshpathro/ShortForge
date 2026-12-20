@@ -101,12 +101,14 @@ class VideoEditor:
         font_file = cfg.font_file
         branding = ""
         if Path(font_file).exists():
+            from ..theme import palette as theme_palette
+            pal = theme_palette(cfg.theme, cfg.accent_color)
             font_esc = font_file.replace(":", "\\:").replace("'", "\\'")
             branding = (
                 f",drawtext=fontfile='{font_esc}':text='{brand_text}'"
-                f":fontsize=40:fontcolor=white@0.85"
-                f":x=48:y=64:borderw=2:bordercolor=black@0.7"
-                f":box=1:boxcolor=black@0.35:boxborderw=10"
+                f":fontsize=40:fontcolor={pal['brand_font']}"
+                f":x=48:y=64:borderw=2:bordercolor={pal['brand_border']}"
+                f":box=1:boxcolor={pal['brand_box']}:boxborderw=10"
             )
         vf = (
             f"scale={cfg.video_width}:{cfg.video_height}:"

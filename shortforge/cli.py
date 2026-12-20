@@ -779,6 +779,9 @@ def cmd_history(args: argparse.Namespace) -> int:
 
     db = Database(cfg.db_path)
     rows = db.history(limit=args.limit)
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2))
+        return EXIT_OK
     if not rows:
         _msg("No jobs yet.", "dim")
         return EXIT_OK
@@ -961,6 +964,27 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     slots = SlotManager(cfg, db, clock)
     slots.ensure_today()
 
+    today = slots.local_date
+    rows = []
+    for i, t in enumerate(cfg.upload_times):
+        prep = slots.prepare_datetime(today, i).strftime("%H:%M")
+        slot = db.get_slot(today, i)
+        rows.append({
+            "slot_no": i,
+            "upload_time": t,
+            "prepare_from": prep,
+            "state": slot["state"] if slot else "open",
+        })
+
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "date": today,
+            "timezone": cfg.timezone_name,
+            "limit": cfg.daily_video_limit,
+            "slots": rows,
+        }, indent=2))
+        return EXIT_OK
+
     table = Table(title=f"Schedule — {cfg.timezone_name} "
                         f"(limit {cfg.daily_video_limit}/day)",
                   border_style="magenta")
@@ -968,12 +992,9 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     table.add_column("Upload")
     table.add_column("Prepare from")
     table.add_column("State")
-    today = slots.local_date
-    for i, t in enumerate(cfg.upload_times):
-        prep = slots.prepare_datetime(today, i).strftime("%H:%M")
-        slot = db.get_slot(today, i)
-        state = slot["state"] if slot else "open"
-        table.add_row(f"#{i}", t, prep, state)
+    for r in rows:
+        table.add_row(f"#{r['slot_no']}", r["upload_time"],
+                      r["prepare_from"], r["state"])
     console.print(table)
     _msg(f"Auto-send: {'on' if cfg.auto_send else 'off'} | "
          f"Prepare {cfg.prepare_minutes_before} min before each slot.",
@@ -1207,6 +1228,20 @@ def cmd_stats(args: argparse.Namespace) -> int:
     finally:
         db.close()
 
+    if getattr(args, "send", False):
+        # manual digest — does NOT consume the weekly auto-send claim
+        from .delivery.telegram import TelegramClient, TelegramError
+        from .digest import build_digest_text
+
+        try:
+            TelegramClient(cfg).send_text(
+                build_digest_text(data, days=args.days))
+        except TelegramError as exc:
+            _msg(f"Digest send failed: {exc}", "red")
+            return EXIT_ERROR
+        _msg("Digest sent to Telegram.", "green")
+        return EXIT_OK
+
     if getattr(args, "json", False):
         print(json.dumps(data, indent=2))
         return EXIT_OK
@@ -1394,6 +1429,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="only count the last N days (0 = all time)")
     p.add_argument("--json", action="store_true",
                    help="machine-readable output")
+    p.add_argument("--send", action="store_true",
+                   help="send this report to Telegram (manual digest)")
     p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("search", help="discover and rank repositories")
@@ -1453,6 +1490,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("history", help="recent jobs")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable output")
     p.set_defaults(func=cmd_history)
 
     status_p = sub.add_parser(
@@ -1464,8 +1503,11 @@ def build_parser() -> argparse.ArgumentParser:
                           help="dismiss a stale pending-job marker")
     status_p.set_defaults(func=cmd_status)
 
-    sub.add_parser("schedule", help="show the upload schedule"
-                   ).set_defaults(func=cmd_schedule)
+    schedule_p = sub.add_parser("schedule",
+                                help="show the upload schedule")
+    schedule_p.add_argument("--json", action="store_true",
+                            help="machine-readable output")
+    schedule_p.set_defaults(func=cmd_schedule)
 
     sub.add_parser("start",
                    help="start the background scheduler (systemd)"

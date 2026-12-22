@@ -352,11 +352,10 @@ class Updater:
             self._download_to(rel.artifact_url, artifact_path)
             verify_artifact(artifact_path, manifest["sha256"])
 
-            # 3. extract into the partial dir
+            # 3. extract into the partial dir (flattening legacy
+            #    wrapper-dir archives — see _flatten_app_root)
             extract_dir = partial / "app"
-            extract_dir.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(artifact_path, "r:gz") as tf:
-                self._safe_extract(tf, extract_dir)
+            self._unpack(artifact_path, extract_dir)
             artifact_path.unlink(missing_ok=True)
 
             # 4. build versioned environment with locked dependencies
@@ -393,6 +392,33 @@ class Updater:
             if member.issym() or member.islnk():
                 continue  # skip links entirely
         tf.extractall(dest)  # noqa: S202 - members validated above
+
+    def _unpack(self, artifact_path: Path, extract_dir: Path) -> None:
+        """Extract a release tarball and normalize the app root."""
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(artifact_path, "r:gz") as tf:
+            self._safe_extract(tf, extract_dir)
+        self._flatten_app_root(extract_dir)
+
+    @staticmethod
+    def _flatten_app_root(extract_dir: Path) -> None:
+        """Make *extract_dir* itself the app root.
+
+        Legacy archives wrapped every file in one top-level folder
+        (``shortforge-<version>/``). The environment build looks for
+        ``requirements.txt``/``pyproject.toml`` here and the health
+        check imports ``shortforge`` with this dir as cwd — if the
+        wrapper folder is left in place, both miss and the update
+        rolls back with ``ModuleNotFoundError`` (seen on real
+        2.1.0 → 2.8.0 upgrades). Root-layout archives are a no-op.
+        """
+        if (extract_dir / "pyproject.toml").exists():
+            return
+        subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
+        if len(subdirs) == 1 and (subdirs[0] / "pyproject.toml").exists():
+            for item in subdirs[0].iterdir():
+                os.replace(item, extract_dir / item.name)
+            subdirs[0].rmdir()
 
     def _download(self, url: str) -> bytes:
         req = urllib.request.Request(url, headers={

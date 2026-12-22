@@ -106,7 +106,10 @@ jobs:
           find "dist/$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
           find "dist/$STAGE" -name '*.pyc' -delete 2>/dev/null || true
           printf '%s' "$V" > "dist/$STAGE/VERSION"
-          tar -C dist -czf "dist/shortforge-$V.tar.gz" "$STAGE"
+          # Pack at the archive ROOT (no wrapper folder): the updater
+          # treats the extract dir as the app root — a wrapper dir made
+          # in-place updates roll back (health check ModuleNotFoundError).
+          tar -C "dist/$STAGE" -czf "dist/shortforge-$V.tar.gz" .
           ls -la dist/
 
       - name: Sign manifest (Ed25519)
@@ -171,7 +174,11 @@ jobs:
 
             Install / update:
             ```bash
-            ./install.sh           # fresh install
-            shortforge update      # in-place update via launcher
+            # fresh install (files are at the archive root — unpack
+            # into its own folder first):
+            mkdir shortforge && tar xzf shortforge-${{ steps.ver.outputs.version }}.tar.gz -C shortforge
+            cd shortforge && ./install.sh
+            # in-place update from an existing install:
+            shortforge update
             ```
           fail_on_unmatched_files: true

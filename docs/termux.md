@@ -5,7 +5,7 @@ LAN/offload swaps for the components that cannot run on Android.
 This guide is the full setup; also see `docs/troubleshooting.md`.
 
 > [!NOTE]
-> **What works natively:** scheduler, discovery, analysis client,
+> **What works natively:** on-demand runs, discovery, analysis client,
 > FFmpeg editing (CPU `libx264`), validation, SEO, Telegram delivery,
 > SQLite resume, signed updates, launcher.
 > **What is offloaded:** Ollama (PC), Piper (PC or `espeak-ng`
@@ -17,7 +17,6 @@ This guide is the full setup; also see `docs/troubleshooting.md`.
 
 ```bash
 pkg update && pkg install python ffmpeg fontconfig espeak-ng openssh
-pkg install termux-services termux-api   # optional: persistence + watchdog
 ```
 
 | Package | Why |
@@ -27,8 +26,11 @@ pkg install termux-services termux-api   # optional: persistence + watchdog
 | `fontconfig` | DejaVu fonts for captions |
 | `espeak-ng` | offline fallback voice (`TTS_ENGINE=espeak`) |
 | `openssh` | `TTS_COMMAND`/ssh to your PC for Piper |
-| `termux-services` | keep `shortforge start` alive across reboots |
-| `termux-api` | `termux-job-scheduler` for the 15-min watchdog |
+
+> Since v2.8.0 there is **no background service** (`termux-services`,
+> `termux-api` and the watchdog are no longer needed) — ShortForge is
+> on-demand: run `shortforge run` and tell it how many videos you
+> want.
 
 Then clone and run the installer (it detects Termux automatically):
 
@@ -117,49 +119,27 @@ CAPTURE_BACKEND=card
 
 ---
 
-## 4. Background survival (Android Doze)
+## 4. Keeping a run alive (Android Doze)
 
-Android kills background work aggressively. Without this, jobs die
-mid-run (the scheduler closes them safely as *missed*, but you want
-videos, not tombstones):
+Android kills background work aggressively. Generation + delivery of
+one batch can take many minutes, so hold a wake-lock for the duration
+of the run:
 
 ```bash
-termux-wake-lock                 # before starting the scheduler
+termux-wake-lock                 # before `shortforge run`
+# ... answer the prompt, wait for the batch to finish ...
+termux-wake-unlock               # after it completes
 ```
 
 Also: **Settings → Apps → Termux → Battery → Unrestricted**
 (may read "Allow background activity" depending on the vendor).
 
-With `termux-services` installed, `./install.sh` creates
-`$PREFIX/etc/sv/shortforge/run`, which holds the wake-lock and runs
-`shortforge start` with auto-restart:
-
-```bash
-sv up shortforge        # start now
-sv-enable shortforge    # start on boot (if sv-enable exists)
-sv status shortforge
-```
-
-Manual alternative (no termux-services):
-
-```bash
-termux-wake-lock && shortforge start
-```
-
-### Watchdog heartbeat (installed by `./install.sh`)
-
-OEM task-killers still win sometimes. `./install.sh` registers a
-**15-minute Android job** (Android's minimum period) that runs
-`shortforge watchdog`: it probes the shared process lock and, if the
-scheduler is gone, revives it (`sv up` → systemd → detached spawn, in
-that order). The watchdog only restarts the *process* — it never
-touches jobs, slots or the daily cap (v2.1.0 recovery handles any
-interrupted work).
-
-```bash
-shortforge watchdog --check   # exit 0 = running, 3 = not running
-termux-job-scheduler -p       # list registered Android jobs
-```
+> [!NOTE]
+> Background scheduling was removed in v2.8.0 — there is no service
+> to keep alive. `./install.sh` (and `shortforge start`) disable any
+> legacy systemd/termux-services unit and cancel the old 15-min
+> watchdog job. Videos are only made when you run `shortforge run`
+> yourself.
 
 ---
 
@@ -174,12 +154,12 @@ termux-job-scheduler -p       # list registered Android jobs
 - [ ] `shortforge test-telegram` passes
 - [ ] `shortforge generate` produces `voiceover.wav` +
       `recording.webm` + `final_short.mp4` (CPU render, minutes)
-- [ ] One scheduled delivery arrives in Telegram at slot time
-- [ ] Phone sleeps 1 h with `termux-wake-lock` held → scheduler alive
-      (`shortforge status` still advances)
-- [ ] `shortforge watchdog --check` → exit 0 while scheduler runs;
-      kill `shortforge start` → `shortforge watchdog` revives it
-      (and `termux-job-scheduler -p` lists job 4242)
+- [ ] `shortforge run` → enter `2` → both videos arrive in Telegram
+      as one batch
+- [ ] `termux-wake-lock` held during a run → the run completes
+      (`shortforge status` shows the deliveries)
+- [ ] No legacy service running: `termux-job-scheduler -p` lists no
+      job 4242; `sv status shortforge` is absent/down
 - [ ] `CAPTURE_BACKEND=card` renders `recording.webm` offline and the
       full pipeline delivers it
 - [ ] (optional) `termux/proot-setup.sh` completes; `doctor` passes
@@ -244,16 +224,16 @@ Inside proot you can relax the LAN offloads in `.env`
 > Playwright's Chromium arm64 build availability varies by release —
 > if the download fails, the script says so and `CAPTURE_BACKEND=card`
 > remains your offline fallback. Everything else (editing, delivery,
-> scheduler) is identical to desktop.
+> on-demand runs) is identical to desktop.
 
 ## 8. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | `Chromium cannot run natively` warning at install | Expected — set `CAPTURE_BACKEND=cdp` (§3) or `card` (§3) |
-| Scheduler dies overnight despite wake-lock | Watchdog not registered — `pkg install termux-api`, re-run `./install.sh`; check `termux-job-scheduler -p` |
+| Run stops mid-way (phone sleeps) | `termux-wake-lock` not held — hold it for the whole run (§4) |
 | `espeak failed` / no voice | `pkg install espeak-ng`, recheck `shortforge doctor` TTS row |
-| Slots close as `missed` while charging | Wake-lock not held — §4 |
+| Nothing happens after install | No auto-start by design — run `shortforge run` and answer the prompt |
 | `Cannot reach CDP endpoint` | Chrome not started with `--remote-debugging-port`, wrong IP, or LAN isolation (AP client isolation) |
 | `pip` fails building `piper-phonemize` | Expected on Bionic — use `TTS_ENGINE=espeak` or `TTS_COMMAND` (§2) |
 | Fonts missing for captions | `pkg install fontconfig` or set `FONT_FILE` |

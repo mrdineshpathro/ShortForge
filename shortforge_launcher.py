@@ -4,9 +4,8 @@
 This file lives OUTSIDE the versioned application and its virtual
 environment. Every job entry point goes through it:
 
-    shortforge start | run | generate | retry-failed | resend
-    systemd boot, scheduled jobs, and the legacy
-    `.venv/bin/python short.py --send`.
+    shortforge run (asks how many videos), generate, retry-failed,
+    resend, and the legacy `.venv/bin/python short.py --send`.
 
 Flow:
   1. acquire the shared process lock;
@@ -90,19 +89,20 @@ def _print_help() -> int:
         "This stable launcher runs BEFORE the versioned app: it takes the\n"
         "shared process lock, verifies signed releases, and switches\n"
         "atomically with rollback. Every job entry point goes through it:\n"
-        "  shortforge start | run | generate | retry-failed | resend\n"
-        "  systemd timers, and the legacy `.venv/bin/python short.py --send`\n"
+        "  shortforge run (asks how many videos) | generate | retry-failed | resend\n"
+        "  (background auto-run was removed — use `shortforge run`)\n"
         "\n"
         "Offline commands (never need the update service):\n"
         "  help      show this help\n"
         "  version   show launcher and application versions\n"
-        "  status    show scheduler/job status\n"
-        "  logs      show scheduler logs\n"
-        "  stop      stop the background scheduler\n"
+        "  status    show today's progress\n"
+        "  logs      show app logs\n"
+        "  stop      stop any leftover legacy service\n"
         "  doctor    run local health checks\n"
         "\n"
         "Job commands (update check runs first, then the app):\n"
-        "  setup, search, generate, run, retry-failed, resend,\n"
+        "  setup, search, generate, run (ask for N videos),\n"
+        "  retry-failed, resend,\n"
         "  history, schedule, clean, update [--check],\n"
         "  test-telegram, test-voice, test-ollama\n"
         "\n"
@@ -129,7 +129,7 @@ def _print_version() -> int:
     if release_dir and (release_dir / "VERSION").exists():
         release_version = (release_dir / "VERSION").read_text(
             encoding="utf-8").strip()
-    print("ShortForge launcher: 2.7.0 (stable, update-before-start)")
+    print("ShortForge launcher: 2.8.0 (stable, update-before-start)")
     print(f"app: {app_version} (checkout at {LAUNCHER_DIR})")
     print(f"active release: {release_version}")
     return 0

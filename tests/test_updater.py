@@ -22,7 +22,9 @@ from shortforge.update.manifest import (
     ManifestError, PINNED_PUBLIC_KEY_B64, parse_manifest, sha256_file,
     verify_artifact, verify_manifest,
 )
-from shortforge.update.updater import ProcessLock, ReleaseInfo, UpdateError
+from shortforge.update.updater import (
+    ProcessLock, ReleaseInfo, UpdateError, Updater,
+)
 from shortforge.update.versions import Version, is_newer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -455,3 +457,112 @@ def test_sign_and_verify_work_without_app_dependencies(tmp_path):
     )
     assert verify.returncode == 0, verify.stderr
     assert "OK" in verify.stdout
+
+
+# ---------------------------------------------------------------------------
+# E2E release layout: unpack -> env build -> health check
+#
+# Regression: real 2.1.0 -> 2.8.0 in-place updates rolled back with
+# ModuleNotFoundError because the release tarball wrapped files in a
+# shortforge-<version>/ folder while the updater treats the extract
+# dir as the app root. Both archive layouts must now install cleanly.
+# ---------------------------------------------------------------------------
+def _make_release_tarball(tmp_path: Path, version: str, *,
+                          wrapper: bool) -> Path:
+    import tarfile
+
+    stage = tmp_path / "stage"
+    app = stage / f"shortforge-{version}" if wrapper else stage
+    (app / "shortforge").mkdir(parents=True)
+    (app / "shortforge" / "__init__.py").write_text(
+        f'__version__ = "{version}"\n', encoding="utf-8")
+    (app / "shortforge" / "cli.py").write_text(
+        "def main():\n    return 0\n", encoding="utf-8")
+    (app / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+        "\n"
+        "[project]\n"
+        'name = "shortforge"\n'
+        f'version = "{version}"\n'
+        'requires-python = ">=3.10"\n',
+        encoding="utf-8",
+    )
+    (app / "requirements.txt").write_text("# no deps\n", encoding="utf-8")
+    (app / "VERSION").write_text(version, encoding="utf-8")
+    out = tmp_path / f"shortforge-{version}.tar.gz"
+    with tarfile.open(out, "w:gz") as tf:
+        if wrapper:
+            tf.add(app, arcname=f"shortforge-{version}")
+        else:
+            for p in sorted(app.iterdir()):
+                tf.add(p, arcname=p.name)
+    return out
+
+
+@pytest.mark.parametrize("wrapper", [False, True],
+                         ids=["root-layout", "wrapper-layout"])
+def test_release_pipeline_accepts_both_tarball_layouts(
+        tmp_home, tmp_path, wrapper):
+    """unpack + env build + health check must pass for BOTH layouts."""
+    from shortforge.config import load_config
+
+    version = "9.9.9"
+    tarball = _make_release_tarball(tmp_path, version, wrapper=wrapper)
+    cfg = load_config()
+    upd = Updater(cfg)
+
+    # mirror production: release dir lives directly under releases_dir
+    # (health check resolves venv-<version> from the parent directory)
+    upd.releases_dir.mkdir(parents=True, exist_ok=True)
+    extract_dir = upd.releases_dir / version
+    upd._unpack(tarball, extract_dir)
+
+    # the extract dir IS the app root after unpacking
+    assert (extract_dir / "pyproject.toml").is_file()
+    assert (extract_dir / "requirements.txt").is_file()
+    assert (extract_dir / "shortforge" / "__init__.py").is_file()
+    assert not any(p.is_dir() and (p / "pyproject.toml").exists()
+                   for p in extract_dir.iterdir())
+
+    # real venv + dependency install + import/version health check
+    upd._build_environment(extract_dir, version)
+    (extract_dir / "VERSION").write_text(version, encoding="utf-8")
+    upd.health_check(extract_dir)   # raises UpdateError on failure
+
+
+def test_flatten_is_noop_on_root_layout(tmp_home, tmp_path):
+    from shortforge.config import load_config
+
+    cfg = load_config()
+    d = tmp_path / "app"
+    (d / "shortforge").mkdir(parents=True)
+    (d / "shortforge" / "__init__.py").write_text(
+        '__version__ = "9.9.9"\n', encoding="utf-8")
+    (d / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    Updater._flatten_app_root(d)
+    # untouched: package still in place, no stray moves
+    assert (d / "shortforge" / "__init__.py").exists()
+    assert (d / "pyproject.toml").exists()
+
+
+def test_flatten_ignores_ambiguous_wrappers(tmp_home, tmp_path):
+    from shortforge.config import load_config
+
+    cfg = load_config()
+    d = tmp_path / "app"
+    # two candidate dirs → refuse to guess (leave archive as-is)
+    (d / "a").mkdir(parents=True)
+    (d / "a" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (d / "b").mkdir()
+    (d / "b" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    Updater._flatten_app_root(d)
+    assert (d / "a" / "pyproject.toml").exists()
+    assert (d / "b" / "pyproject.toml").exists()
+    # no pyproject anywhere → nothing to do
+    e = tmp_path / "empty"
+    e.mkdir()
+    (e / "only-dir").mkdir()
+    Updater._flatten_app_root(e)
+    assert (e / "only-dir").exists()

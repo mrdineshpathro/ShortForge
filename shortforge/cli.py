@@ -515,37 +515,63 @@ def _select_and_reserve(cfg: Config, db, args) -> int | None:
     return job_id
 
 
-def cmd_generate(args: argparse.Namespace) -> int:
-    """Generate one or more Shorts (fills unprepared slots only)."""
-    cfg = _cfg()
-    from .db import Database, local_date_for
+def _prompt_video_count(max_tries: int = 3) -> int | None:
+    """Ask the user how many videos they want (interactive runs)."""
+    for _ in range(max_tries):
+        try:
+            raw = input("How many videos do you want? (1-20): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            _msg("Cancelled.", "yellow")
+            return None
+        if raw.isdigit() and 1 <= int(raw) <= 20:
+            return int(raw)
+        _msg("Please enter a number between 1 and 20.", "yellow")
+    _msg("Cancelled.", "yellow")
+    return None
+
+
+def _slot_labels(n: int) -> tuple[str, ...]:
+    """Ascending HH:MM labels for on-demand bookkeeping slots."""
+    return tuple(f"{(i // 60):02d}:{(i % 60):02d}" for i in range(n))
+
+
+def _session_cfg(cfg: Config, db, count: int) -> Config:
+    """Session quota = today's confirmed + requested count.
+
+    Each run gets its own quota (the old fixed daily limit no longer
+    bounds on-demand requests). ``upload_times`` must stay valid,
+    ascending HH:MM labels of matching length (Config validation).
+    """
+    from dataclasses import replace
+
+    from .db import local_date_for
+
+    today = local_date_for(cfg.tz)
+    confirmed = db.confirmed_uploads_today(today)
+    limit = confirmed + count
+    return replace(cfg, daily_video_limit=limit,
+                   upload_times=_slot_labels(limit))
+
+
+def _generate_batch(cfg: Config, db, args,
+                    count: int) -> tuple[list[int], int]:
+    """Reserve *count* slots and run the pipeline for each.
+
+    Returns ``(job ids, pipeline failures)``. Shared by ``generate``
+    and the on-demand ``run`` flow.
+    """
     from .pipeline import Pipeline
 
-    db = Database(cfg.db_path)
-    count = max(1, args.count)
     jobs: list[int] = []
-
     for _i in range(count):
-        today = local_date_for(cfg.tz)
-        open_slots = [s for s in db.slots_for_day(today)
-                      if s["state"] == "open"]
-        if not open_slots:
-            _msg(f"Generated {len(jobs)} video(s) — no unprepared slots "
-                 "remain today.", "yellow")
-            break
-        if db.confirmed_uploads_today(today) >= cfg.daily_video_limit:
-            _msg("Daily limit reached — stopping.", "yellow")
-            break
         job_id = _select_and_reserve(cfg, db, args)
         if job_id is None:
             break
         jobs.append(job_id)
 
-    if not jobs:
-        return EXIT_ERROR
-
-    pipeline = Pipeline(cfg, db, progress=lambda m: _msg(m, "dim"))
     failures = 0
+    pipeline = Pipeline(cfg, db, progress=lambda m: _msg(m, "dim"))
     for job_id in jobs:
         try:
             with _progress() as progress:
@@ -558,75 +584,154 @@ def cmd_generate(args: argparse.Namespace) -> int:
                               completed=min(_l["n"], 7))
 
                 pipeline.progress = tick
-                pipeline.run_job(job_id, force=args.force)
+                pipeline.run_job(job_id,
+                                 force=getattr(args, "force", False))
             _msg(f"Job #{job_id} is READY.", "bold green")
         except Exception as exc:  # noqa: BLE001
             failures += 1
             _msg(f"Job #{job_id} failed: {exc}", "red")
             log.exception("generate failed")
+    return jobs, failures
 
-    if getattr(args, "send", False) and jobs:
-        return _deliver_due(cfg, db)
+
+def _batch_deliver(cfg: Config, db, job_ids: list[int]
+                   ) -> tuple[int, list[str]]:
+    """Deliver generated videos as ONE batch (generation already done).
+
+    Per-slot rules are unchanged: atomic claim, cap recheck, uncertain
+    uploads block the slot (operator reconciles with ``resend``).
+    """
+    from .models import Stage as _Stage
+    from .scheduler.clock import SystemClock
+    from .scheduler.runner import SchedulerRunner
+
+    runner = SchedulerRunner(cfg, db, SystemClock(cfg.tz),
+                             progress=lambda m: _msg(m, "dim"))
+    delivered = 0
+    errors: list[str] = []
+    for job_id in job_ids:
+        job = db.get_job(int(job_id))
+        if job is None:
+            errors.append(f"#{job_id}: job missing")
+            continue
+        if job["stage"] == _Stage.DELIVERED:
+            delivered += 1
+            continue
+        if job["stage"] not in (_Stage.READY, _Stage.UPLOADING):
+            errors.append(f"#{job_id}: stage {job['stage']} — not sent")
+            continue
+        slot = db.get_slot(job["slot_date"], job["slot_no"]) \
+            if job["slot_date"] is not None else None
+        if slot is None:
+            errors.append(f"#{job_id}: slot missing")
+            continue
+        try:
+            runner._deliver_slot(slot)
+            delivered += 1
+        except Exception as exc:  # noqa: BLE001 - keep the batch going
+            errors.append(f"#{job_id}: {exc}")
+    return delivered, errors
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    """Generate one or more Shorts (fills unprepared slots only)."""
+    cfg = _cfg()
+    from .db import Database
+
+    db = Database(cfg.db_path)
+    count = max(1, args.count)
+    jobs, failures = _generate_batch(cfg, db, args, count)
+    if not jobs:
+        return EXIT_ERROR
+    if getattr(args, "send", False):
+        # Deliver exactly what was just generated (batch, not timed).
+        session = _session_cfg(cfg, db, len(jobs))
+        delivered, errors = _batch_deliver(session, db, jobs)
+        for err in errors:
+            _msg(f"  {err}", "red")
+        _msg(f"Delivered {delivered}/{len(jobs)} video(s).",
+             "bold green" if delivered == len(jobs) else "yellow")
+        if errors:
+            return EXIT_ERROR
     return EXIT_ERROR if failures else EXIT_OK
 
 
-def _deliver_due(cfg: Config, db) -> int:
-    """Process due slots only (manual send semantics)."""
-    from .scheduler.clock import SystemClock
-    from .scheduler.runner import SchedulerRunner
-
-    clock = SystemClock(cfg.tz)
-    runner = SchedulerRunner(cfg, db, clock,
-                             progress=lambda m: _msg(m, "dim"))
-    runner.slots.ensure_today()
-    summary = runner.tick(prepare=False, deliver=True)
-    if summary["delivered"]:
-        _msg(f"Delivered {summary['delivered']} video(s).", "bold green")
-        return EXIT_OK
-    for err in summary["errors"]:
-        _msg(f"  {err}", "red")
-    _msg("No slots are due right now. Scheduled deliveries run at "
-         f"{', '.join(cfg.upload_times)} ({cfg.timezone_name}).", "yellow")
-    return EXIT_OK if not summary["errors"] else EXIT_ERROR
-
-
 def cmd_run(args: argparse.Namespace) -> int:
-    """Scheduler: catch up, then run until stopped (or one pass)."""
+    """On-demand: ask how many videos you want, make them, batch-send.
+
+    Background auto-run was removed (v2.8.0): ShortForge only produces
+    videos when the user asks for them — no fixed schedule, no
+    auto-sending services.
+    """
     cfg = _cfg()
-    from .db import Database
-    from .scheduler.clock import SystemClock
-    from .scheduler.runner import SchedulerRunner
+    failures = 0
+    from .db import Database, local_date_for
+
+    count = getattr(args, "count", None)
+    if count is None and getattr(args, "once", False):
+        count = 1
+    deliver_only = bool(getattr(args, "send", False))
+
+    if count is None and not deliver_only:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            _msg("Background auto-run was removed. Run 'shortforge run' "
+                 "in a terminal — it asks how many videos you want — "
+                 "or pass --count N.", "red")
+            return EXIT_ERROR
+        count = _prompt_video_count()
+        if count is None:
+            return EXIT_OK  # user cancelled at the prompt
+
+    if count is not None and not (1 <= int(count) <= 20):
+        _msg("--count must be between 1 and 20.", "red")
+        return EXIT_ERROR
 
     db = Database(cfg.db_path)
-    clock = SystemClock(cfg.tz)
-    runner = SchedulerRunner(cfg, db, clock,
-                             progress=lambda m: _msg(m, "dim"))
+    today = local_date_for(cfg.tz)
 
-    if args.once or args.send:
-        # One pass: catch up first, then process due slots.
-        catch = runner.catch_up()
-        if catch["processed"]:
-            _msg(f"Catch-up delivered {catch['processed']} video(s).",
-                 "green")
-        for err in catch["errors"]:
-            _msg(f"  {err}", "red")
-        summary = runner.tick(prepare=not args.send, deliver=True)
-        if summary["prepared"]:
-            _msg(f"Prepared {summary['prepared']} video(s).", "green")
-        if summary["delivered"]:
-            _msg(f"Delivered {summary['delivered']} video(s).", "bold green")
-        for err in summary["errors"]:
-            _msg(f"  {err}", "red")
-        if not (summary["prepared"] or summary["delivered"]
-                or catch["processed"]):
-            _msg("Nothing due right now.", "dim")
-        return EXIT_OK if not summary["errors"] else EXIT_ERROR
+    if deliver_only:
+        # Legacy `--send`: ship already-generated videos, no new work.
+        jobs = [
+            int(j["id"]) for j in db.all_jobs()
+            if j["stage"] in ("READY", "UPLOADING")
+            and j["slot_date"] == today
+        ]
+        if not jobs:
+            _msg("No generated (READY) videos to send today.", "yellow")
+            return EXIT_OK
+        _msg(f"Sending {len(jobs)} generated video(s)…", "bold")
+        session = _session_cfg(cfg, db, len(jobs))
+    else:
+        count = int(count)
+        session = _session_cfg(cfg, db, count)
+        # Bookkeeping slots: today's existing ones plus N fresh
+        # on-demand requests (INSERT OR IGNORE keeps the old rows).
+        existing = len(db.slots_for_day(today))
+        db.ensure_day_slots(today, _slot_labels(existing + count))
+        _msg(f"Generating {count} video(s)…", "bold")
+        run_args = argparse.Namespace(
+            count=count, url=None, category=None, max_stars=None,
+            min_stars=None, force=bool(getattr(args, "force", False)),
+        )
+        jobs, failures = _generate_batch(session, db, run_args, count)
+        if not jobs:
+            _msg("No videos could be generated — nothing to send.", "red")
+            return EXIT_ERROR
+        if len(jobs) < count:
+            _msg(f"Generated {len(jobs)}/{count} (fewer eligible "
+                 "repositories or slots).", "yellow")
 
-    # Persistent loop
-    try:
-        runner.run_forever(tick_interval=args.interval)
-    except KeyboardInterrupt:
-        _msg("Scheduler stopped.", "yellow")
+    # --- batch phase: ALL generation finished, now send everything ---
+    _msg(f"Generation done — sending {len(jobs)} video(s) to Telegram "
+         "as one batch…", "bold")
+    delivered, errors = _batch_deliver(session, db, jobs)
+    for err in errors:
+        _msg(f"  {err}", "red")
+    _msg(f"Delivered {delivered}/{len(jobs)} video(s).",
+         "bold green" if delivered and not errors else
+         ("yellow" if delivered else "red"))
+    if errors or failures:
+        return EXIT_ERROR
     return EXIT_OK
 
 
@@ -843,7 +948,7 @@ def _pending_command(pending: dict) -> str:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    """Today's progress: confirmed out of 3, slot states, next send."""
+    """Today's progress: delivered count + slot states (on-demand)."""
     cfg = _cfg()
     from .db import Database, local_date_for
     from .scheduler.clock import SystemClock
@@ -857,7 +962,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     summary = db.daily_summary(today)
     confirmed = summary["confirmed"]
     limit = cfg.daily_video_limit
-    nxt = slots.next_delivery_time()
     shortfalls = [
         s for s in summary["slots"]
         if s["state"] in ("missed", "blocked", "open")
@@ -888,7 +992,10 @@ def cmd_status(args: argparse.Namespace) -> int:
             "timezone": cfg.timezone_name,
             "confirmed": confirmed,
             "limit": limit,
-            "next_delivery": nxt.strftime("%H:%M") if nxt else None,
+            # no fixed schedule — on-demand mode (key kept for
+            # script compatibility, always null now)
+            "next_delivery": None,
+            "mode": "on-demand",
             "slots": [
                 {
                     "slot_no": s["slot_no"],
@@ -949,13 +1056,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
     console.print(table)
 
-    if confirmed >= limit:
-        _msg("Daily limit reached — no further video work until "
-             "tomorrow.", "green")
-    elif nxt:
-        _msg(f"Next delivery: {nxt.strftime('%H:%M %Z')}", "cyan")
-    else:
-        _msg("All slots for today have passed.", "dim")
+    _msg("On-demand mode — run 'shortforge run' and enter how many "
+         "videos you want.", "cyan")
 
     # shortfall causes
     if shortfalls and confirmed < limit:
@@ -1004,6 +1106,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
     if getattr(args, "json", False):
         print(json.dumps({
+            "mode": "on-demand",
             "date": today,
             "timezone": cfg.timezone_name,
             "limit": cfg.daily_video_limit,
@@ -1011,8 +1114,8 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         }, indent=2))
         return EXIT_OK
 
-    table = Table(title=f"Schedule — {cfg.timezone_name} "
-                        f"(limit {cfg.daily_video_limit}/day)",
+    table = Table(title="Slots (on-demand bookkeeping — no fixed "
+                        f"schedule, {cfg.timezone_name})",
                   border_style="magenta")
     table.add_column("Slot")
     table.add_column("Upload")
@@ -1022,67 +1125,52 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         table.add_row(f"#{r['slot_no']}", r["upload_time"],
                       r["prepare_from"], r["state"])
     console.print(table)
-    _msg(f"Auto-send: {'on' if cfg.auto_send else 'off'} | "
-         f"Prepare {cfg.prepare_minutes_before} min before each slot.",
-         "dim")
+    _msg("On-demand mode — these are bookkeeping slots, not a "
+         "schedule. Run 'shortforge run' and enter how many videos "
+         "you want.", "dim")
     return EXIT_OK
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    """Install/enable the systemd user service for the scheduler."""
-    cfg = _cfg()
+    """Legacy entry point — background auto-run was removed (v2.8.0).
+
+    Now: disables any leftover auto-start service (systemd) and points
+    the user at the on-demand flow. Videos are only produced when the
+    user runs ``shortforge run`` and answers the prompt.
+    """
+    cfg = _cfg()  # noqa: F841 - config load still validates .env
     unit_dir = Path.home() / ".config/systemd/user"
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    unit = unit_dir / "shortforge.service"
+    removed = False
+    for name in ("shortforge.service", "shortforge.timer"):
+        unit = unit_dir / name
+        if unit.exists():
+            try:
+                subprocess.run(["systemctl", "--user", "disable", "--now",
+                                name],
+                               check=False, capture_output=True,
+                               timeout=30)
+            except (FileNotFoundError, OSError):
+                pass
+            try:
+                unit.unlink()
+                removed = True
+            except OSError:
+                pass
+    if removed:
+        try:
+            subprocess.run(["systemctl", "--user", "daemon-reload"],
+                           check=False, capture_output=True, timeout=30)
+        except (FileNotFoundError, OSError):
+            pass
 
-    launcher = Path(__file__).resolve().parent.parent / "shortforge_launcher.py"
-    python = Path(sys.executable)
-    unit.write_text(f"""\
-[Unit]
-Description=ShortForge YouTube Shorts scheduler
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory={launcher.parent}
-ExecStart={python} {launcher} run
-Restart=on-failure
-RestartSec=30
-Environment=PYTHONUNBUFFERED=1
-
-[Install]
-WantedBy=default.target
-""", encoding="utf-8")
-
-    try:
-        subprocess.run(["systemctl", "--user", "daemon-reload"],
-                       check=True, capture_output=True, timeout=30)
-        subprocess.run(["systemctl", "--user", "enable", "--now",
-                        "shortforge.service"],
-                       check=True, capture_output=True, timeout=60)
-        _msg("shortforge.service enabled and started.", "bold green")
-        _msg("Logs: shortforge logs   |   Stop: shortforge stop", "dim")
-        return EXIT_OK
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as exc:
-        _msg(f"systemd not available ({exc}). Starting in background "
-             "instead…", "yellow")
-        return _start_background(cfg, launcher, python)
-
-
-def _start_background(cfg: Config, launcher: Path, python: Path) -> int:
-    log_file = cfg.log_dir / "scheduler.out"
-    cfg.log_dir.mkdir(parents=True, exist_ok=True)
-    with open(log_file, "a", encoding="utf-8") as fh:
-        proc = subprocess.Popen(
-            [str(python), str(launcher), "run"],
-            cwd=str(launcher.parent),
-            stdout=fh, stderr=fh, start_new_session=True,
-        )
-    pid_file = cfg.log_dir / "scheduler.pid"
-    pid_file.write_text(str(proc.pid), encoding="utf-8")
-    _msg(f"Scheduler started in background (pid {proc.pid}). "
-         f"Log: {log_file}", "bold green")
+    _msg("Background scheduling was removed — ShortForge is "
+         "on-demand now.", "yellow")
+    _msg("Run: shortforge run   (it asks how many videos you want, "
+         "then delivers them as one batch)", "bold")
+    if removed:
+        _msg("Legacy auto-start services disabled and removed.", "green")
+    else:
+        _msg("No auto-start service found (nothing to disable).", "dim")
     return EXIT_OK
 
 
@@ -1486,14 +1574,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="deliver due slots after generating")
     p.set_defaults(func=cmd_generate)
 
-    p = sub.add_parser("run", help="run the scheduler")
+    p = sub.add_parser(
+        "run",
+        help="ask how many videos you want, generate them, "
+             "deliver as one batch")
+    p.add_argument("--count", type=int, default=None, metavar="N",
+                   help="how many videos to generate now (1-20); "
+                        "skips the interactive prompt")
     p.add_argument("--send", action="store_true",
-                   help="one-shot: process due slots only (legacy "
-                        "behaviour of short.py --send)")
+                   help="deliver already-generated (READY) videos "
+                        "only, without generating new ones")
     p.add_argument("--once", action="store_true",
-                   help="single scheduler pass then exit")
+                   help="same as --count 1 (legacy flag)")
     p.add_argument("--interval", type=float, default=30.0,
-                   help="tick interval seconds")
+                   help="(ignored — background scheduling was removed)")
     p.set_defaults(func=cmd_run)
 
     sub.add_parser("test-telegram",

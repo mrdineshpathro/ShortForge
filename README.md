@@ -2,7 +2,7 @@
 
 # ⚡ ShortForge
 
-### *Fully automated YouTube Shorts pipeline — entirely on your own machine*
+### *On-demand YouTube Shorts pipeline — entirely on your own machine*
 
 ![Release](https://img.shields.io/github/v/release/mrdineshpathro/ShortForge?style=flat-square&label=release&color=blue)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?style=flat-square&logo=python&logo=white)
@@ -13,7 +13,7 @@
 🐙 GitHub discovery → 🧠 local Ollama analysis → ✍️ 40-second script →
 🎙️ Piper voiceover → 🎬 real GitHub screen recording → 🎞️ FFmpeg edit
 with animated captions → ✅ validation → 🏷️ SEO metadata → 📲 Telegram
-delivery — **three Shorts a day, no paid APIs, no cloud
+delivery — **as many Shorts as you ask for, no paid APIs, no cloud
 subscriptions, no YouTube publishing.**
 
 **Developer:** Dinesh Pathro &nbsp;•&nbsp; 🐙
@@ -36,8 +36,8 @@ subscriptions, no YouTube publishing.**
 ## ✨ Highlights
 
 - 🆓 **100% free & open-source** — no paid APIs, no cloud subscriptions
-- 🤖 **Fully autonomous** — 24/7 scheduler, 3 Shorts daily at 12:00 /
-  15:00 / 18:00 Asia/Kolkata
+- ▶️ **On demand** — run `shortforge run`, say how many videos you
+  want (1–20), and get them all generated + delivered as one batch
 - 🧠 **Runs locally** — Ollama + Piper + FFmpeg + Playwright on your
   own hardware (NVENC when a GPU is present, silent CPU fallback)
 - 🎬 **Real footage** — records the actual GitHub page at
@@ -74,7 +74,7 @@ subscriptions, no YouTube publishing.**
 │ diagnostics  │   │ auto-retry   │   │ NVENC/x264   │◀──│ real GitHub  │
 └──────────────┘   └──────────────┘   └──────────────┘   │ screen rec.  │
                                                          └──────────────┘
-        Scheduler: 12:00 / 15:00 / 18:00 Asia/Kolkata (3/day, atomic slots)
+        On demand: run asks how many videos (atomic slots, batch send)
         Launcher:  update-before-start, signed releases, rollback
 ```
 
@@ -147,7 +147,7 @@ Then:
 $EDITOR .env            # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GITHUB_TOKEN
 shortforge setup        # 🧰 voices, browser, connectivity
 shortforge doctor       # 🩺 full health check
-shortforge start        # 🚀 24/7 scheduler
+shortforge run          # ▶️ asks how many videos you want
 ```
 
 > [!TIP]
@@ -158,11 +158,10 @@ shortforge start        # 🚀 24/7 scheduler
 ### 📱 Termux (Android)
 
 ShortForge runs natively on Termux — FFmpeg editing and the full
-scheduler on your phone, with Ollama / Piper / Chromium offloaded to
+pipeline on your phone, with Ollama / Piper / Chromium offloaded to
 your PC over the LAN (`OLLAMA_BASE_URL`, `TTS_COMMAND`,
 `CAPTURE_BACKEND=cdp`), an **offline card renderer**
-(`CAPTURE_BACKEND=card`), a **15-minute watchdog** that revives the
-scheduler after task-killers, and **proot full-parity**
+(`CAPTURE_BACKEND=card`), and **proot full-parity**
 (`termux/proot-setup.sh` — everything local, no PC). See
 **[docs/termux.md](docs/termux.md)** for the Android setup guide,
 Doze/wake-lock handling and the device checklist.
@@ -188,23 +187,25 @@ Doze/wake-lock handling and the device checklist.
 - `shortforge search` — discover + rank repositories
 - `shortforge generate` — generate Shorts for open slots
   (`--url` / `--category` / `--max-stars` / `--min-stars` / `--count`)
-- `shortforge run [--send]` — run the scheduler (one tick / with
-  delivery)
+- `shortforge run [--count N]` — asks how many videos you want (or
+  takes `--count`), generates them all, delivers as one batch
+  (`--send` = deliver already-generated READY videos only)
 
 </details>
 
 <details>
 <summary><b>📺 Status & history</b></summary>
 
-- `shortforge status` — today's slots, x/3 progress, live jobs
-  (add `--json` for scripts, `--clear-pending` to dismiss a stale
-  pending-job marker)
-- `shortforge schedule` — show the upload schedule
+- `shortforge status` — today's delivered count + slot states, live
+  jobs (add `--json` for scripts, `--clear-pending` to dismiss a
+  stale pending-job marker)
+- `shortforge schedule` — slot bookkeeping (on-demand mode, no fixed
+  times)
 - `shortforge history` — recent jobs
 - `shortforge stats [--days N] [--json] [--send]` — lifetime metrics:
   repos, star growth, success rate, cap usage, uploads, Telegram
   sends; `--send` pushes the report to Telegram
-- `shortforge logs [-f]` — scheduler logs
+- `shortforge logs [-f]` — app logs
 
 </details>
 
@@ -214,7 +215,8 @@ Doze/wake-lock handling and the device checklist.
 - `shortforge retry-failed` — retry failed jobs/messages
 - `shortforge resend <job-id>` — re-deliver a specific job (reconcile)
 - `shortforge clean` — remove stale temp files
-- `shortforge start | stop` — background scheduler control
+- `shortforge start | stop` — legacy: `start` disables old auto-start
+  services (on-demand mode), `stop` stops leftovers
 
 </details>
 
@@ -241,18 +243,20 @@ Doze/wake-lock handling and the device checklist.
 
 ---
 
-## ⏰ Schedule semantics
+## 🎯 On-demand semantics
 
-- 📅 3 videos/day at **12:00, 15:00, 18:00 Asia/Kolkata**
-- ⏳ Preparation starts **45 minutes early**
-- 🚫 One **shared daily cap** across all paths — no flag bypasses it
-- 🔒 Slots are reserved **atomically** (one worker per slot)
-- 🔄 On boot: catch-up runs **one slot at a time**; yesterday's
-  unfinished slots are closed as *missed*; **no next-day backlog**
-- 🩹 Failed or interrupted prepares recover automatically (re-armed
-  for their delivery time, then closed as *missed* — never a stuck
-  slot)
-- 📊 `status` shows `x/3` for the current day
+- ▶️ **You ask, it makes** — `shortforge run` asks how many videos
+  you want (1–20, or `--count N`); nothing is generated or sent
+  unless you run it
+- 📦 **One batch** — all N videos are generated first, then sent to
+  Telegram together (video + meta + thumbnail + zip per video)
+- 🎯 **Per-run quota** — the number you type is that run's quota,
+  on top of anything already delivered today
+- 🔒 Every video still goes through **atomic slot reservation** (one
+  worker per slot — no duplicates)
+- 🩹 Failed jobs can be re-run with `retry-failed`; interrupted
+  prepares recover automatically — never a stuck slot
+- 📊 `status` shows today's delivered count and slot states
 
 ---
 
@@ -269,8 +273,8 @@ token shapes are redacted from all log output.
 | `OLLAMA_MODEL` | `qwen2.5:3b` | any local chat model |
 | `DISCOVERY_MODE` | `mixed` | `hidden` \| `popular` \| `mixed` |
 | `MAX_STARS` | `999` | hidden-gems upper bound |
-| `UPLOAD_TIMES` | `12:00,15:00,18:00` | must match `DAILY_VIDEO_LIMIT` |
-| `TIMEZONE` | `Asia/Kolkata` | scheduler timezone |
+| `UPLOAD_TIMES` | `12:00,15:00,18:00` | internal slot labels (legacy; must match `DAILY_VIDEO_LIMIT`) |
+| `TIMEZONE` | `Asia/Kolkata` | date/timezone bookkeeping |
 | `SHORTFORGE_UPDATE_REPO` | `mrdineshpathro/ShortForge` | empty = updates off |
 
 ---

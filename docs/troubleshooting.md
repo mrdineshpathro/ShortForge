@@ -5,7 +5,7 @@ Quick diagnostics first:
 ```bash
 shortforge doctor          # checks everything and prints fixes
 shortforge status          # today's slots, live jobs, blocked slots
-shortforge logs -f         # follow the scheduler log
+shortforge logs -f         # follow the app log
 ```
 
 Logs live in `logs/` (repo) and `~/.shortforge/logs/`. Tokens are
@@ -139,23 +139,19 @@ extra message never re-uploads a confirmed video.
 - Too few results → widen `REPO_AGE_DAYS` (auto-expands 7 → 30 days),
   switch `DISCOVERY_MODE`, or raise `MAX_STARS` for hidden gems.
 
-## Scheduler / slots
+## Slots / jobs
 
-**Symptom:** status shows `0/3` or a slot stuck.
+**Symptom:** status shows a stuck slot or job.
 
 - `blocked` slot → uncertain upload; reconcile with `shortforge resend`.
-- `missed` → the day's window passed during downtime (closed
-  intentionally; **no next-day backlog** by design).
 - `preparing (job FAILED)` → the prepare failed (Ollama down, etc.).
-  Since v2.1.0 the scheduler recovers automatically: it re-arms the
-  job for its delivery time and closes the slot as `missed` if it
-  still fails — just keep `shortforge start` running. `shortforge
-  status --json` shows the exact `job_stage` per slot.
-- Boot after downtime → catch-up runs **one slot at a time**;
-  re-running is safe (process lock + atomic reservation).
+  Re-run `shortforge run` (each run gets its own quota) or
+  `shortforge retry-failed`. `shortforge status --json` shows the
+  exact `job_stage` per slot.
 - Two processes fighting → the launcher's `~/.shortforge/shortforge.lock`
   prevents overlap; `shortforge status` shows who holds it.
-- Manual `--force` still respects the daily cap of 3.
+- Every run delivers only what it generated — atomic slot
+  reservation means no duplicates, even across retries.
 
 ## systemd
 

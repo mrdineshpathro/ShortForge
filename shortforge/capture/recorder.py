@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import logging
 import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -72,6 +74,18 @@ async ({ targetY, durationMs, steps }) => {
 """
 
 
+def _is_missing_browser(exc: BaseException) -> bool:
+    """True for Playwright's deterministic 'browser not downloaded'.
+
+    Retries cannot fix a missing binary (the run failed with the same
+    error 3×) — the recorder must install it once instead.
+    """
+    text = str(exc)
+    return ("Executable doesn't exist" in text
+            or "download new browsers" in text
+            or "Please run the following command" in text)
+
+
 class RecorderError(RuntimeError):
     """Recording failed; message contains the exact cause."""
 
@@ -93,6 +107,61 @@ class GitHubRecorder:
         return True, ""
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def browser_installed() -> tuple[bool, str]:
+        """Probe the chromium binary the installed Playwright expects.
+
+        An importable package is NOT enough: pip upgrades change the
+        expected browser build and the cache goes stale — the exact
+        failure that killed runs ("Executable doesn't exist …
+        chromium_headless_shell-1260 …").
+        """
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            return False, "playwright package not installed"
+        try:
+            pw = sync_playwright().start()
+            try:
+                exe = Path(pw.chromium.executable_path)
+            finally:
+                pw.stop()
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc).splitlines()[0][:160]
+        if exe.exists():
+            return True, ""
+        return False, (
+            f"browser binary missing ({exe.name}) — run: "
+            "python -m playwright install chromium"
+        )
+
+    @staticmethod
+    def _install_browser(
+            progress: Callable[[str], None] | None = None) -> None:
+        """One-time `playwright install chromium` (raises with guidance)."""
+        if progress:
+            progress("Playwright browser missing — installing chromium "
+                     "(one-time download)…")
+        log.info("Playwright browser binary missing; running "
+                 "`python -m playwright install chromium`")
+        hint = ("Run manually: `python -m playwright install chromium` "
+                "— or set CAPTURE_BACKEND=card for offline rendering.")
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                capture_output=True, text=True, timeout=900,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RecorderError(
+                f"Playwright browser install failed ({exc}). {hint}"
+            ) from exc
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "")[-400:]
+            raise RecorderError(
+                f"Playwright browser install failed: {tail}. {hint}"
+            )
+
+    # ------------------------------------------------------------------
     def record(self, cand: RepoCandidate, analysis: RepoAnalysis,
                out_path: Path, *,
                timestamps: list[dict[str, Any]] | None = None,
@@ -105,6 +174,7 @@ class GitHubRecorder:
             raise RecorderError(msg)
 
         last_error = ""
+        browser_repaired = False
         for attempt in range(1, retries + 1):
             try:
                 if progress:
@@ -118,12 +188,24 @@ class GitHubRecorder:
             except RecorderError as exc:
                 last_error = str(exc)
                 log.warning("Recording attempt %d failed: %s", attempt, exc)
-                if attempt < retries:
+                repaired = False
+                if not browser_repaired and _is_missing_browser(exc):
+                    # Deterministic env problem — retrying changes
+                    # nothing. Install the browser once, then retry.
+                    browser_repaired = True
+                    repaired = True
+                    self._install_browser(progress=progress)
+                if attempt < retries and not repaired:
                     time.sleep(2 * attempt)
             except Exception as exc:  # noqa: BLE001 - surfaced as exact cause
                 last_error = f"{type(exc).__name__}: {exc}"
                 log.warning("Recording attempt %d crashed: %s", attempt, exc)
-                if attempt < retries:
+                repaired = False
+                if not browser_repaired and _is_missing_browser(exc):
+                    browser_repaired = True
+                    repaired = True
+                    self._install_browser(progress=progress)
+                if attempt < retries and not repaired:
                     time.sleep(2 * attempt)
 
         raise RecorderError(

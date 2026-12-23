@@ -154,8 +154,13 @@ def cmd_setup(args: argparse.Namespace) -> int:
     try:
         from .capture.recorder import GitHubRecorder
         avail, msg = GitHubRecorder.available()
-        row("Playwright", avail,
-            msg.splitlines()[0] if not avail else "")
+        if not avail:
+            row("Playwright", False, msg.splitlines()[0])
+        else:
+            # package present ≠ browser present (stale cache after a
+            # playwright upgrade killed runs — probe the binary too)
+            b_ok, b_msg = GitHubRecorder.browser_installed()
+            row("Playwright", b_ok, b_msg if not b_ok else "")
     except Exception as exc:  # noqa: BLE001
         row("Playwright", False, str(exc)[:80])
 

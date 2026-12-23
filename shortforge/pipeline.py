@@ -229,6 +229,18 @@ class Pipeline:
             if duration_ok(result.duration, script.duration_target):
                 break
             if attempts >= 3:
+                if result.duration < script.duration_target * 0.5:
+                    # Borderline-short audio is accepted below, but a
+                    # near-silent voice would produce a garbage video
+                    # (and a confusing failure later) — stop here with
+                    # an actionable cause instead.
+                    raise PipelineError(
+                        f"Voice duration {result.duration:.1f}s is under "
+                        f"half the {script.duration_target}s target — TTS "
+                        "output is silent or truncated. Run "
+                        "`shortforge doctor` and check the TTS row "
+                        "(PIPER_VOICE must match your LANGUAGE)."
+                    )
                 log.warning(
                     "Voice duration %.1fs still outside 38-42s after "
                     "%d attempts — accepting.", result.duration, attempts,

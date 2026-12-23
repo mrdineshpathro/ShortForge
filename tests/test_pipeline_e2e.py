@@ -405,3 +405,35 @@ def test_e2e_ready_to_delivered(tmp_path, monkeypatch, fake_tg):
     assert db.reserve_slot_with_repo(
         today, 0, github_id=987654321,
         full_name="example/awesome-cli") is None
+
+
+def test_voice_floor_rejects_near_silent_audio(cfg, db, monkeypatch,
+                                               tmp_path):
+    """Under half the target after 3 tries = actionable failure (v2.8.4).
+
+    Borderline-short audio still passes through with the old warning,
+    but a 0.6s 'voiceover' would ship a garbage video — fail HERE
+    with the TTS diagnosis instead.
+    """
+    from shortforge.models import GeneratedScript
+    from shortforge.pipeline import PipelineError
+
+    pipe = Pipeline(cfg, db)
+    job_id = db.create_job(github_id=111222333, full_name="x/silent")
+    script = GeneratedScript(
+        text="Hello world this is a test sentence for the floor check.",
+        hook="Hello", word_count=10, cta="Subscribe.",
+        duration_target=40, category="developer-tools",
+    )
+    pipe._stash(job_id, "script", script.to_dict())
+
+    class SilentVoice:
+        def synthesize(self, script, out_dir, *, progress=None):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            return VoiceResult(wav_path="v.wav", mp3_path="v.mp3",
+                               duration=0.6, segments=[])
+
+    monkeypatch.setattr(Pipeline, "_voice_backend",
+                        lambda self: SilentVoice())
+    with pytest.raises(PipelineError, match="silent or truncated"):
+        pipe._do_voice({"id": job_id, "full_name": "x/silent"})

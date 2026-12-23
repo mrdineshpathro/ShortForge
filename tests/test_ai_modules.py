@@ -13,7 +13,7 @@ import pytest
 
 from shortforge.ai.ollama import (
     OllamaClient, OllamaError, OllamaModelMissing, OllamaUnavailable,
-    SETUP_INSTRUCTIONS, _extract_json, validate_schema,
+    SETUP_INSTRUCTIONS, _extract_json, coerce_schema, validate_schema,
 )
 from shortforge.ai.script_gen import (
     CTA_BY_CATEGORY, count_words, generate_script, recent_hook_openings,
@@ -187,6 +187,71 @@ def test_generate_json_repairs_schema_violations():
     client = OllamaClient(cfg, sleep=lambda s: None, session=session)
     data = client.generate_json("prompt", schema={"hooks": ["[str]", 3]})
     assert data["hooks"] == ["a", "b", "c"]
+
+
+# ---------------------------------------------------------------------------
+# coerce_schema: small local models return the wrong JSON *type* constantly
+# (a bare string / null / list-of-objects where [str] is expected) —
+# re-type the content instead of failing the whole job (v2.8.3).
+# ---------------------------------------------------------------------------
+def test_coerce_schema_string_blob_becomes_list():
+    schema = {"features": ["[str]", 3], "summary": ["str", 5]}
+    data = {
+        "features": "fast scanner, easy setup, works offline",
+        "summary": ["Nice tool.", "Great for lab use."],
+    }
+    out = coerce_schema(data, schema)
+    assert out["features"] == ["fast scanner", "easy setup", "works offline"]
+    assert out["summary"] == "Nice tool. Great for lab use."
+    assert validate_schema(out, schema) == []
+
+
+def test_coerce_schema_null_bullets_and_objects():
+    schema = {"a": ["[str]", 1], "b": ["[str]", 3], "c": ["[str]", 2]}
+    data = {
+        "a": None,
+        "b": "- one\n* two\n3. three",
+        "c": [{"name": "alpha"}, {"title": "beta"}],
+    }
+    out = coerce_schema(data, schema)
+    assert out["a"] == []
+    assert out["b"] == ["one", "two", "three"]
+    assert out["c"] == ["alpha", "beta"]
+    # null → [] degrades to the item-count error only (a type error is
+    # gone); coercion never invents content, the repair round-trip
+    # re-asks the model for real items.
+    assert validate_schema(out, schema) == ["'a' needs >= 1 items"]
+
+
+def test_coerce_schema_json_array_string_and_numbers():
+    assert coerce_schema({"x": '["a", "b"]'},
+                         {"x": ["[str]", 2]})["x"] == ["a", "b"]
+    assert coerce_schema({"n": 7}, {"n": ["[str]", 1]})["n"] == ["7"]
+
+
+def test_generate_json_coerces_without_extra_roundtrip():
+    """Type errors fixed by coercion must NOT trigger a re-ask."""
+    cfg = make_cfg()
+    session = FakeSession(generate_payloads=[
+        '{"features": "one, two, three"}',
+    ])
+    client = OllamaClient(cfg, sleep=lambda s: None, session=session)
+    data = client.generate_json("prompt", schema={"features": ["[str]", 3]})
+    assert data["features"] == ["one", "two", "three"]
+    assert session.generate_calls == 1
+
+
+def test_generate_json_still_repairs_when_coercion_not_enough():
+    """One short string can't satisfy min_len=3 → repair round-trip."""
+    cfg = make_cfg()
+    session = FakeSession(generate_payloads=[
+        '{"hooks": "only-one"}',
+        '{"hooks": ["a", "b", "c"]}',
+    ])
+    client = OllamaClient(cfg, sleep=lambda s: None, session=session)
+    data = client.generate_json("prompt", schema={"hooks": ["[str]", 3]})
+    assert data["hooks"] == ["a", "b", "c"]
+    assert session.generate_calls == 2
 
 
 def test_never_falls_back_to_paid_api():

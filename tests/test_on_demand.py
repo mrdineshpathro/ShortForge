@@ -310,3 +310,36 @@ def test_readme_no_longer_advertises_fixed_times():
     assert "three Shorts a day" not in text
     assert "24/7 scheduler" not in text
     assert "shortforge run" in text   # on-demand entry point documented
+
+
+def test_pick_candidate_skips_live_and_processed_repos(
+        tmp_home, tmp_path, monkeypatch):
+    """Same-session dedup: never pick a repo that already holds a job.
+
+    Regression: `run` asked for 3 videos, slot 0 reserved repo X,
+    slot 1 re-picked X (processed flag not set until delivery) and
+    reserve returned None → 'taken or duplicate' → only 1 video.
+    """
+    from types import SimpleNamespace
+
+    db = _db_env(tmp_path, monkeypatch)
+    for gid, name in ((1, "a/free"), (2, "b/live"), (3, "c/done")):
+        db.upsert_repository(
+            {"github_id": gid, "full_name": name,
+             "html_url": f"https://github.com/{name}"},
+            discovered_at="2026-12-23T00:00:00",
+        )
+    db.create_job(github_id=2, full_name="b/live")   # live (DISCOVERED)
+    db.mark_processed(3)                             # already delivered
+
+    ranked = [
+        SimpleNamespace(github_id=2, full_name="b/live"),
+        SimpleNamespace(github_id=3, full_name="c/done"),
+        SimpleNamespace(github_id=1, full_name="a/free"),
+    ]
+    # skips the live-job repo AND the processed one → picks the free one
+    assert cli._pick_candidate(ranked, db).github_id == 1
+    # --force bypasses both guards (matches reserve_slot_with_repo)
+    assert cli._pick_candidate(ranked, db, force=True).github_id == 2
+    # nothing free → None (caller reports 'already in use')
+    assert cli._pick_candidate(ranked[:2], db) is None

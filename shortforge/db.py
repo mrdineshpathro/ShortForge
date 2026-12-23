@@ -261,6 +261,22 @@ class Database:
         ).fetchone()
         return bool(row and row["processed"])
 
+    def has_live_job(self, github_id: int) -> bool:
+        """True while a non-terminal job exists for this repository.
+
+        Mirrors the duplicate rule inside reserve_slot_with_repo:
+        ``repositories.processed`` only flips at delivery, so within a
+        multi-video session a just-reserved repo would be discovered
+        and re-picked again without this check (reserve then returns
+        None → 'taken or duplicate').
+        """
+        row = self.connection.execute(
+            """SELECT id FROM jobs
+               WHERE github_id=? AND stage NOT IN (?,?)""",
+            (github_id, Stage.DELIVERED, Stage.FAILED),
+        ).fetchone()
+        return row is not None
+
     def mark_processed(self, github_id: int) -> None:
         with self.tx() as conn:
             conn.execute(

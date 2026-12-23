@@ -124,6 +124,129 @@ def validate_schema(data: Any, schema: dict[str, Any]) -> list[str]:
     return errors
 
 
+def _split_items(text: str, min_items: int = 1) -> list[str]:
+    """Split one model-written blob into list items.
+
+    Bullets/numbering are stripped and, when the model produced fewer
+    items than the schema wants, comma/semicolon pieces are split
+    further. Content is only re-typed — never invented.
+    """
+    items: list[str] = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)", "", line).strip()
+        if line:
+            items.append(line)
+    if len(items) < min_items:
+        deeper: list[str] = []
+        for it in items:
+            deeper.extend(p.strip()
+                          for p in re.split(r"\s*[;,|]\s*", it) if p.strip())
+        items = deeper or items
+    return items
+
+
+def _coerce_str(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        result = ""
+        for x in value:
+            part = _coerce_str(x).strip()
+            if not part:
+                continue
+            if not result:
+                result = part
+            elif result.endswith((".", "!", "?")):
+                result += " " + part
+            else:
+                result += ". " + part
+        return result
+    if isinstance(value, dict):
+        strs = [v for v in value.values() if isinstance(v, str) and v.strip()]
+        if strs:
+            return " ".join(strs)
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _coerce_str_list(value: Any, min_items: int = 1) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                return _coerce_str_list(parsed, min_items)
+        return _split_items(value, min_items)
+    if isinstance(value, dict):
+        for key in ("name", "title", "feature", "label", "text",
+                    "description", "value", "item"):
+            v = value.get(key)
+            if isinstance(v, str) and v.strip():
+                return _split_items(v, min_items)
+        strs = [v for v in value.values() if isinstance(v, str) and v.strip()]
+        if strs:
+            items: list[str] = []
+            for s in strs:
+                items.extend(_split_items(s))
+            return items
+        return [json.dumps(value, ensure_ascii=False)]
+    if isinstance(value, list):
+        items = []
+        for x in value:
+            if x is None:
+                continue
+            if isinstance(x, dict):
+                items.extend(_coerce_str_list(x, 1))
+            elif isinstance(x, str):
+                if x.strip():
+                    items.append(x.strip())
+            else:
+                items.append(str(x))
+        if len(items) < min_items:
+            deeper: list[str] = []
+            for it in items:
+                deeper.extend(p.strip()
+                              for p in re.split(r"\s*[;,|]\s*", it)
+                              if p.strip())
+            items = deeper or items
+        return items
+    return [str(value)]
+
+
+def coerce_schema(data: Any, schema: dict[str, Any]) -> Any:
+    """Best-effort type repair for small local models, before validation.
+
+    Models like qwen2.5:3b routinely return a bare string, null, or a
+    list of objects where the schema wants a list of strings — instead
+    of failing the whole job, re-type the content the model produced.
+    Missing keys and wrong scalar types are left to the validator so
+    the repair round-trip (or a hard error) still happens.
+    """
+    if not isinstance(data, dict):
+        return data
+    for key, spec in schema.items():
+        if key not in data:
+            continue
+        if isinstance(spec, list):
+            expected = spec[0]
+            min_len = spec[1] if len(spec) > 1 else 0
+        else:
+            expected, min_len = spec, 0
+        value = data[key]
+        if expected == "str":
+            data[key] = _coerce_str(value)
+        elif expected == "[str]":
+            data[key] = _coerce_str_list(value, min_items=min_len or 1)
+    return data
+
+
 class OllamaClient:
     def __init__(self, cfg: Config,
                  sleep: Callable[[float], None] = time.sleep,
@@ -255,6 +378,7 @@ class OllamaClient:
             )
             data = _extract_json(raw)
 
+        data = coerce_schema(data, schema)
         errors = validate_schema(data, schema)
         if errors and repair:
             raw = self.generate(
@@ -266,7 +390,7 @@ class OllamaClient:
                 num_predict=num_predict, json_mode=True,
             )
             try:
-                data = _extract_json(raw)
+                data = coerce_schema(_extract_json(raw), schema)
                 errors = validate_schema(data, schema)
             except ValueError as exc:
                 raise OllamaError(f"Invalid JSON after repair: {exc}") from exc

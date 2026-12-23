@@ -129,7 +129,7 @@ def _print_version() -> int:
     if release_dir and (release_dir / "VERSION").exists():
         release_version = (release_dir / "VERSION").read_text(
             encoding="utf-8").strip()
-    print("ShortForge launcher: 2.8.2 (stable, update-before-start)")
+    print("ShortForge launcher: 2.8.3 (stable, update-before-start)")
     print(f"app: {app_version} (checkout at {LAUNCHER_DIR})")
     print(f"active release: {release_version}")
     return 0

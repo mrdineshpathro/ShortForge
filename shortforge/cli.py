@@ -444,6 +444,21 @@ def cmd_search(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _pick_candidate(ranked, db, *, force: bool = False):
+    """First ranked repo that is free right now.
+
+    Skips repos that are already processed OR hold a live (non-
+    terminal) job — within one multi-video run the same top-ranked
+    repo would otherwise be picked again and the slot reservation
+    would fail with 'taken or duplicate'.
+    """
+    for cand in ranked:
+        if force or not (db.is_processed(cand.github_id)
+                         or db.has_live_job(cand.github_id)):
+            return cand
+    return None
+
+
 def _select_and_reserve(cfg: Config, db, args) -> int | None:
     """Discovery -> ranking -> atomic slot reservation. Returns job id."""
     from .github.client import GitHubClient
@@ -469,7 +484,10 @@ def _select_and_reserve(cfg: Config, db, args) -> int | None:
 
     client = GitHubClient(cfg)
     discovery = RepositoryDiscovery(
-        cfg, client, is_processed=lambda gid: db.is_processed(gid),
+        cfg, client,
+        # skip repos already processed OR reserved earlier this session
+        is_processed=lambda gid: (db.is_processed(gid)
+                                  or db.has_live_job(gid)),
     )
 
     if args.url:
@@ -477,9 +495,10 @@ def _select_and_reserve(cfg: Config, db, args) -> int | None:
         raw = client.get_repo(full_name)
         from .pipeline import Pipeline
         cand = Pipeline._candidate_from_api(raw)
-        if db.is_processed(cand.github_id) and not args.force:
-            _msg(f"{full_name} already processed — use --force to redo.",
-                 "yellow")
+        if not args.force and (db.is_processed(cand.github_id)
+                               or db.has_live_job(cand.github_id)):
+            _msg(f"{full_name} already processed or in use — "
+                 "use --force to redo.", "yellow")
             return None
         db.upsert_repository(cand.to_dict(),
                              discovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -502,7 +521,11 @@ def _select_and_reserve(cfg: Config, db, args) -> int | None:
         for c in result.candidates:
             db.upsert_repository(c.to_dict(),
                                  discovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        candidate = ranked[0]
+        candidate = _pick_candidate(ranked, db, force=args.force)
+        if candidate is None:
+            _msg("Every discovered repository is already in use — "
+                 "try again later or use --force.", "yellow")
+            return None
 
     slot_no = int(open_slots[0]["slot_no"])
     job_id = slots.reserve(slot_no, candidate.github_id,

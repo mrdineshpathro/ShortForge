@@ -169,8 +169,14 @@ class PiperVoice:
             cmd = list(cmd_parts)
         cmd += ["--output_file", str(out_wav)]
         if self.voice:
-            # support both legacy (--model) and new (--voice) CLIs
-            cmd += ["--voice", self.voice] if "--voice" in _piper_help(cmd) \
+            # support both legacy (--model) and new (--voice) CLIs;
+            # probe --help once per instance (it used to spawn a
+            # piper process for EVERY sentence).
+            help_text = getattr(self, "_piper_help_text", None)
+            if help_text is None:
+                help_text = _piper_help(cmd)
+                self._piper_help_text = help_text
+            cmd += ["--voice", self.voice] if "--voice" in help_text \
                 else ["--model", self.voice]
         if abs(self.cfg.piper_speed - 1.0) > 1e-6:
             cmd += ["--length-scale", str(round(1.0 / self.cfg.piper_speed, 3))]
@@ -183,12 +189,72 @@ class PiperVoice:
             )
 
     # ------------------------------------------------------------------
+    def _espeak_fallback(self):
+        """AltVoice (espeak-ng / TTS_COMMAND) when Piper is silent.
+
+        Returns None when no fallback synthesiser is available so the
+        caller can raise the Piper-specific diagnostics instead.
+        """
+        try:
+            import dataclasses
+
+            from .alt_voice import AltVoice
+            alt = AltVoice(dataclasses.replace(self.cfg,
+                                               tts_engine="espeak"))
+            return alt if alt.available else None
+        except Exception:  # noqa: BLE001 - fallback is best-effort
+            return None
+
+    def _silent_error(self, idx: int, total: int, dur: float,
+                      peak: float) -> RuntimeError:
+        dbfs = 20 * math.log10(peak) if peak > 0 else -120.0
+        return RuntimeError(
+            f"Piper wrote silence for sentence {idx + 1}/{total} "
+            f"({dur:.2f}s, peak {dbfs:.0f} dBFS) — its phonemizer "
+            "isn't working.\n"
+            f"  piper : {self.piper or 'MISSING'}\n"
+            f"  voice : {self.voice or 'MISSING'}\n"
+            f"  lang  : {self.cfg.language}\n"
+            "Fix (in order):\n"
+            "  1. sudo apt install espeak-ng libespeak-ng1   "
+            "# phoneme data\n"
+            "  2. shortforge test-voice                     "
+            "# should speak aloud\n"
+            "  3. PIPER_VOICE must match LANGUAGE (.env)\n"
+            "Or set TTS_ENGINE=espeak in .env to skip Piper."
+        )
+
+    # ------------------------------------------------------------------
     @staticmethod
     def wav_duration(path: Path) -> float:
         with wave.open(str(path), "rb") as wf:
             frames = wf.getnframes()
             rate = wf.getframerate()
             return frames / float(rate) if rate else 0.0
+
+    @staticmethod
+    def wav_peak(path: Path) -> float:
+        """Peak absolute amplitude (0.0–1.0) of a 16-bit PCM WAV.
+
+        Duration alone cannot spot Piper's failure mode: it exits 0
+        writing *silence* that is long enough to pass a duration
+        floor. Real speech peaks well above 0.01; digital silence
+        sits at 0.0. Unreadable/non-16-bit files return 1.0 (give
+        the benefit of the doubt — other checks will catch them).
+        """
+        try:
+            with wave.open(str(path), "rb") as wf:
+                if wf.getsampwidth() != 2:
+                    return 1.0
+                frames = wf.readframes(wf.getnframes())
+        except (wave.Error, OSError):
+            return 1.0
+        if not frames:
+            return 0.0
+        import array
+        samples = array.array("h")
+        samples.frombytes(frames)
+        return max(abs(s) for s in samples) / 32768.0
 
     @staticmethod
     def probe_duration(path: Path) -> float:
@@ -257,19 +323,31 @@ class PiperVoice:
                 seg_wav = tmp_root / f"seg_{i:03d}.wav"
                 self._run_piper(spoken, seg_wav)
                 seg_dur = self.wav_duration(seg_wav)
-                if seg_dur < 0.2:
-                    # piper exits 0 while writing silence (bad voice /
-                    # missing phoneme data) — catch it HERE with an
-                    # actionable error instead of shipping a video
-                    # with0.6s of "voiceover".
+                peak = self.wav_peak(seg_wav)
+                if seg_dur < 0.2 or peak < 0.01:
+                    # Piper exits 0 while writing SILENCE (broken
+                    # phonemizer / missing espeak data). Duration
+                    # alone missed it — the amplitude check catches
+                    # it. Fall back to espeak-ng when available so
+                    # the video still ships; otherwise fail with the
+                    # exact fix instead of a confusing floor error.
+                    fallback = self._espeak_fallback()
+                    if fallback is not None:
+                        dbfs = (20 * math.log10(peak)
+                                if peak > 0 else -120.0)
+                        log.warning(
+                            "Piper wrote silence for sentence %d/%d "
+                            "(%.2fs, peak %.0f dBFS) — falling back "
+                            "to espeak-ng for this voiceover.",
+                            i + 1, len(sentences), seg_dur, dbfs)
+                        if progress:
+                            progress("Piper silent — using espeak-ng "
+                                     "fallback voice")
+                        return fallback.synthesize(
+                            script, out_dir, progress=progress)
                     raise RuntimeError(
-                        f"Piper produced near-silent audio for sentence "
-                        f"{i + 1}/{len(sentences)} ({seg_dur:.2f}s, "
-                        f"voice: {self.voice or 'auto'}). Run "
-                        "`shortforge doctor` — PIPER_VOICE must match "
-                        "your LANGUAGE and espeak-ng phoneme data must "
-                        "be installed."
-                    )
+                        self._silent_error(i, len(sentences),
+                                           seg_dur, peak))
                 raw_segments.append((sentence, seg_wav))
 
             # Natural pauses: 0.28s between sentences, 0.55s before CTA.

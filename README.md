@@ -37,7 +37,7 @@ subscriptions, no YouTube publishing.**
 
 - 🆓 **100% free & open-source** — no paid APIs, no cloud subscriptions
 - ▶️ **On demand** — run `shortforge run`, say how many videos you
-  want (1–20), and get them all generated + delivered as one batch
+  want (1–20) — each video is sent to Telegram as soon as it's ready
 - 🧠 **Runs locally** — Ollama + Piper + FFmpeg + Playwright on your
   own hardware (NVENC when a GPU is present, silent CPU fallback)
 - 🎬 **Real footage** — records the actual GitHub page at
@@ -188,7 +188,8 @@ Doze/wake-lock handling and the device checklist.
 - `shortforge generate` — generate Shorts for open slots
   (`--url` / `--category` / `--max-stars` / `--min-stars` / `--count`)
 - `shortforge run [--count N]` — asks how many videos you want (or
-  takes `--count`), generates them all, delivers as one batch
+  takes `--count`), generates them and sends each one by one, with
+  the title + GitHub link in every message
   (`--send` = deliver already-generated READY videos only)
 
 </details>

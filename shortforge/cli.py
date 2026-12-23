@@ -582,12 +582,15 @@ def _session_cfg(cfg: Config, db, count: int) -> Config:
                    upload_times=_slot_labels(limit))
 
 
-def _generate_batch(cfg: Config, db, args,
-                    count: int) -> tuple[list[int], int]:
+def _generate_batch(cfg: Config, db, args, count: int, *,
+                    on_ready=None) -> tuple[list[int], int]:
     """Reserve *count* slots and run the pipeline for each.
 
     Returns ``(job ids, pipeline failures)``. Shared by ``generate``
-    and the on-demand ``run`` flow.
+    and the on-demand ``run`` flow. When *on_ready* is given it is
+    called with each job id immediately after that job reaches READY
+    — videos are then sent to Telegram one by one, right after they
+    are made (never as one combined batch).
     """
     from .pipeline import Pipeline
 
@@ -615,6 +618,14 @@ def _generate_batch(cfg: Config, db, args,
                 pipeline.run_job(job_id,
                                  force=getattr(args, "force", False))
             _msg(f"Job #{job_id} is READY.", "bold green")
+            if on_ready is not None:
+                # Send this video NOW — one by one, never batched.
+                # A send failure must not abort the remaining jobs.
+                try:
+                    on_ready(job_id)
+                except Exception as exc:  # noqa: BLE001
+                    _msg(f"Job #{job_id} not sent: {exc}", "red")
+                    log.exception("send failed")
         except Exception as exc:  # noqa: BLE001
             failures += 1
             _msg(f"Job #{job_id} failed: {exc}", "red")
@@ -668,24 +679,40 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
     db = Database(cfg.db_path)
     count = max(1, args.count)
-    jobs, failures = _generate_batch(cfg, db, args, count)
+    want_send = bool(getattr(args, "send", False))
+    session = _session_cfg(cfg, db, count) if want_send else None
+    send_state = {"delivered": 0}
+    send_errors: list[str] = []
+
+    def _send_one(job_id: int) -> None:
+        """Sent immediately after the job reaches READY (one by one)."""
+        n, errs = _batch_deliver(session, db, [job_id])
+        send_state["delivered"] += n
+        send_errors.extend(errs)
+        if n:
+            _msg(f"Sent #{job_id} ✓", "bold green")
+
+    jobs, failures = _generate_batch(
+        cfg, db, args, count,
+        on_ready=_send_one if want_send else None)
     if not jobs:
         return EXIT_ERROR
-    if getattr(args, "send", False):
-        # Deliver exactly what was just generated (batch, not timed).
-        session = _session_cfg(cfg, db, len(jobs))
-        delivered, errors = _batch_deliver(session, db, jobs)
-        for err in errors:
+    if want_send:
+        # Each video already went out the moment it was READY.
+        for err in send_errors:
             _msg(f"  {err}", "red")
-        _msg(f"Delivered {delivered}/{len(jobs)} video(s).",
-             "bold green" if delivered == len(jobs) else "yellow")
-        if errors:
+        _msg(f"Delivered {send_state['delivered']}/{len(jobs)} "
+             "video(s).",
+             "bold green" if send_state["delivered"] == len(jobs)
+             else "yellow")
+        if send_errors:
             return EXIT_ERROR
     return EXIT_ERROR if failures else EXIT_OK
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """On-demand: ask how many videos you want, make them, batch-send.
+    """On-demand: ask how many videos you want, make them, send each
+    one to Telegram as soon as it is ready (never as one batch).
 
     Background auto-run was removed (v2.8.0): ShortForge only produces
     videos when the user asks for them — no fixed schedule, no
@@ -727,8 +754,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not jobs:
             _msg("No generated (READY) videos to send today.", "yellow")
             return EXIT_OK
-        _msg(f"Sending {len(jobs)} generated video(s)…", "bold")
+        _msg(f"Sending {len(jobs)} generated video(s) one by one…",
+             "bold")
         session = _session_cfg(cfg, db, len(jobs))
+        # _batch_deliver walks the list strictly in order — one video
+        # message at a time, never a combined batch.
+        delivered, errors = _batch_deliver(session, db, jobs)
     else:
         count = int(count)
         session = _session_cfg(cfg, db, count)
@@ -741,18 +772,42 @@ def cmd_run(args: argparse.Namespace) -> int:
             count=count, url=None, category=None, max_stars=None,
             min_stars=None, force=bool(getattr(args, "force", False)),
         )
-        jobs, failures = _generate_batch(session, db, run_args, count)
+        send_state = {"delivered": 0}
+        send_errors: list[str] = []
+
+        def _send_one(job_id: int) -> None:
+            """Send ONE video as soon as it is READY (title + link)."""
+            job = db.get_job(job_id) or {}
+            name = str(job.get("full_name") or "")
+            title = ""
+            try:
+                titles = Path(job["output_dir"]) / "titles.txt"
+                if titles.is_file():
+                    lines = titles.read_text(
+                        encoding="utf-8").splitlines()
+                    title = lines[0].strip() if lines else ""
+            except Exception:  # noqa: BLE001 - title is cosmetic
+                title = ""
+            label = f"{title} — " if title else ""
+            _msg(f"Sending #{job_id}: {label}https://github.com/{name}",
+                 "dim")
+            n, errs = _batch_deliver(session, db, [job_id])
+            send_state["delivered"] += n
+            send_errors.extend(errs)
+            if n:
+                _msg(f"Sent #{job_id} ✓", "bold green")
+
+        jobs, failures = _generate_batch(session, db, run_args, count,
+                                         on_ready=_send_one)
         if not jobs:
             _msg("No videos could be generated — nothing to send.", "red")
             return EXIT_ERROR
         if len(jobs) < count:
             _msg(f"Generated {len(jobs)}/{count} (fewer eligible "
                  "repositories or slots).", "yellow")
+        delivered = send_state["delivered"]
+        errors = send_errors
 
-    # --- batch phase: ALL generation finished, now send everything ---
-    _msg(f"Generation done — sending {len(jobs)} video(s) to Telegram "
-         "as one batch…", "bold")
-    delivered, errors = _batch_deliver(session, db, jobs)
     for err in errors:
         _msg(f"  {err}", "red")
     _msg(f"Delivered {delivered}/{len(jobs)} video(s).",
@@ -1194,7 +1249,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     _msg("Background scheduling was removed — ShortForge is "
          "on-demand now.", "yellow")
     _msg("Run: shortforge run   (it asks how many videos you want, "
-         "then delivers them as one batch)", "bold")
+         "then sends each one as it finishes)", "bold")
     if removed:
         _msg("Legacy auto-start services disabled and removed.", "green")
     else:
@@ -1605,7 +1660,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "run",
         help="ask how many videos you want, generate them, "
-             "deliver as one batch")
+             "send each to Telegram one by one")
     p.add_argument("--count", type=int, default=None, metavar="N",
                    help="how many videos to generate now (1-20); "
                         "skips the interactive prompt")

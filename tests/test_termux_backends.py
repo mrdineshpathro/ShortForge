@@ -501,6 +501,7 @@ def test_record_install_failure_gives_actionable_guidance(
 # video whose "voiceover" is 0.6s of silence.
 # ---------------------------------------------------------------------------
 def test_piper_rejects_near_silent_sentence(cfg, monkeypatch, tmp_path):
+    """No espeak fallback available → the error must name the fix."""
     import wave
 
     from shortforge.models import GeneratedScript
@@ -518,11 +519,94 @@ def test_piper_rejects_near_silent_sentence(cfg, monkeypatch, tmp_path):
             w.writeframes(b"\x00\x00" * 1102)   # 0.05s of silence
 
     monkeypatch.setattr(PiperVoice, "_run_piper", fake_piper)
+    monkeypatch.setattr(PiperVoice, "_espeak_fallback",
+                        lambda self: None)
 
     script = GeneratedScript(
         text="Hello world. Second sentence here.",
         hook="Hello", word_count=6, cta="Subscribe.",
         duration_target=40, category="developer-tools",
     )
-    with pytest.raises(RuntimeError, match="near-silent"):
+    with pytest.raises(RuntimeError, match="wrote silence"):
         voice.synthesize(script, tmp_path / "out")
+
+
+def test_piper_silent_falls_back_to_espeak(cfg, monkeypatch, tmp_path):
+    """Broken phonemizer + espeak-ng present → the video still ships."""
+    import os
+    import wave
+
+    from shortforge.models import GeneratedScript
+    from shortforge.tts.alt_voice import AltVoice
+    from shortforge.tts.piper_voice import PiperVoice
+
+    voice = PiperVoice(cfg)
+    voice.piper = "/usr/bin/fake-piper"
+    voice.voice = "/fake/voice.onnx"
+
+    def fake_piper(self, text, out_wav):
+        with wave.open(str(out_wav), "w") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"\x00\x00" * 1102)   # digital silence
+
+    monkeypatch.setattr(PiperVoice, "_run_piper", fake_piper)
+
+    # fake espeak-ng: writes a valid 1-second mono WAV
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "espeak-ng"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "out=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  case \"$1\" in -w) out=\"$2\"; shift 2;; *) shift;; esac\n"
+        "done\n"
+        f"exec {os.sys.executable} - \"$out\" <<'PY'\n"
+        "import sys, wave\n"
+        "with wave.open(sys.argv[1], 'w') as w:\n"
+        "    w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)\n"
+        "    w.writeframes(b'\\x00\\x00' * 22050)\n"
+        "PY\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(AltVoice, "_espeak_bin",
+                        staticmethod(lambda: str(fake)))
+
+    script = GeneratedScript(
+        text="Hello world. Second sentence here.",
+        hook="Hello", word_count=6, cta="Subscribe.",
+        duration_target=40, category="developer-tools",
+    )
+    result = voice.synthesize(script, tmp_path / "out")
+    assert Path(result.wav_path).is_file()
+    assert result.duration == pytest.approx(1.0, abs=0.2)
+
+
+def test_wav_peak_separates_silence_from_speech(tmp_path):
+    """Duration alone missed silent piper output — amplitude catches it."""
+    import math
+    import struct
+    import wave
+
+    from shortforge.tts.piper_voice import PiperVoice
+
+    def write(path, samples):
+        with wave.open(str(path), "w") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"".join(struct.pack("<h", s) for s in samples))
+
+    silent = tmp_path / "silence.wav"
+    write(silent, [0] * 22050)          # 1s of digital silence
+    speech = tmp_path / "speech.wav"
+    write(speech, [
+        int(0.4 * 32767 * math.sin(2 * math.pi * 440 * i / 22050))
+        for i in range(22050)
+    ])
+
+    assert PiperVoice.wav_peak(silent) < 0.01
+    assert PiperVoice.wav_peak(speech) > 0.3

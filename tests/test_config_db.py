@@ -249,3 +249,23 @@ def test_close_missed_slots(tmp_path):
     db.close_missed_slots("2026-12-20")
     assert db.get_slot("2026-12-20", 0)["state"] == "delivered"
     db.close()
+
+
+def test_has_live_job_mirrors_reserve_duplicate_rule(db):
+    """A just-reserved repo must count as 'in use' for later picks.
+
+    repositories.processed only flips at delivery, so within one
+    multi-video run has_live_job is what stops the same top-ranked
+    repo being picked twice ('taken or duplicate' on slot 2+).
+    """
+    jid = db.create_job(github_id=555, full_name="x/live")
+    assert db.has_live_job(555)
+
+    db.set_stage(jid, Stage.FAILED)          # terminal → reusable
+    assert not db.has_live_job(555)
+
+    jid2 = db.create_job(github_id=556, full_name="x/done")
+    db.set_stage(jid2, Stage.DELIVERED)      # terminal → reusable
+    assert not db.has_live_job(556)
+
+    assert not db.has_live_job(424242)       # unknown repo

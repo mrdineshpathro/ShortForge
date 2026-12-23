@@ -5,6 +5,11 @@ Precedence (highest wins):
   2. `.env` file next to the project root (or SHORTFORGE_ENV_FILE)
   3. Built-in defaults
 
+Exception — LANGUAGE: GNU gettext owns that name in the process
+environment (locales set e.g. `en_in:en`), so the narration language
+is read from SHORTFORGE_LANGUAGE or the .env FILE only, and locale
+spellings normalize to their base tag (see _language_raw).
+
 Security rules:
   * credentials are never hardcoded;
   * `.env` permissions are tightened to 0600 on load when possible;
@@ -21,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -162,6 +167,38 @@ def load_env_file(path: Path | None = None) -> Path | None:
         pass  # best effort; never block startup on chmod
     load_dotenv(env_path, override=False)
     return env_path
+
+
+def _language_raw(env_path: Path | None) -> str:
+    """Narration language from the namespaced var or the .env FILE only.
+
+    ``LANGUAGE`` is a standard GNU gettext variable — English-India
+    locales routinely set ``LANGUAGE=en_in:en`` in the process
+    environment, and reading it from os.environ leaked the system
+    locale into config (validation then failed with
+    ``LANGUAGE must be en|hi|ta (beta), got 'en_in:en'``).
+
+    Sources, highest first:
+      1. ``SHORTFORGE_LANGUAGE`` (real process env)
+      2. ``LANGUAGE`` inside the .env file (read directly — never the
+         process env, where gettext may have overruled the file)
+      3. default ``en``
+    """
+    raw = _get("SHORTFORGE_LANGUAGE")
+    if not raw and env_path is not None:
+        try:
+            raw = (dotenv_values(env_path).get("LANGUAGE") or "").strip()
+        except Exception:  # noqa: BLE001 - never block startup on this
+            raw = ""
+    return raw or "en"
+
+
+def normalize_language(value: str) -> str:
+    """Locale/gettext spellings → base tag (``en_in:en``→``en``,
+    ``hi_IN``→``hi``, ``ta:ta_LK``→``ta``). Unknown tags pass through
+    as their base so validation can reject them."""
+    base = re.split(r"[:_-]", (value or "").strip().lower())[0].strip()
+    return base or "en"
 
 
 # Secrets that must never be printed or logged.
@@ -312,6 +349,9 @@ class Config:
             validate_theme(self.theme, self.accent_color)
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
+        # Accept locale-style spellings everywhere (en_in:en → en,
+        # hi_IN → hi); unknown tags still fail validation below.
+        self.language = normalize_language(self.language)
         if self.language not in {"en", "hi", "ta"}:
             raise ConfigError(
                 f"LANGUAGE must be en|hi|ta (beta), got {self.language!r}"
@@ -434,6 +474,9 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
             "`cp .env.example .env` first."
         )
 
+    # Never from the bare process env (gettext collision) — see helper.
+    language = normalize_language(_language_raw(loaded))
+
     output_dir = Path(_get("OUTPUT_DIR") or DEFAULT_OUTPUT_DIR).expanduser()
     log_dir = Path(_get("LOG_DIR") or DEFAULT_LOG_DIR).expanduser()
     db_path = Path(_get("SHORTFORGE_DB") or DEFAULT_DB_PATH).expanduser()
@@ -471,8 +514,7 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         video_height=_get_int("VIDEO_HEIGHT", 1920, minimum=320),
         video_fps=_get_int("VIDEO_FPS", 30),
         video_duration=_get_int("VIDEO_DURATION", 40),
-        font_file=_get("FONT_FILE") or detect_font_file(
-            (_get("LANGUAGE") or "en").strip().lower()),
+        font_file=_get("FONT_FILE") or detect_font_file(language),
         discovery_mode=_get("DISCOVERY_MODE", "mixed").lower(),
         max_stars=_get_int("MAX_STARS", 999, minimum=0),
         popular_min_stars=_get_int("POPULAR_MIN_STARS", 1000, minimum=1),
@@ -486,7 +528,7 @@ def load_config(*, env_file: Path | None = None, require_env_file: bool = False)
         auto_send=_get_bool("AUTO_SEND", True),
         theme=(_get("THEME") or "dark").strip().lower(),
         accent_color=_get("ACCENT_COLOR").strip(),
-        language=(_get("LANGUAGE") or "en").strip().lower(),
+        language=language,
         weekly_digest=_get_bool("WEEKLY_DIGEST", False),
         background_music=background_music,
         music_file=music,

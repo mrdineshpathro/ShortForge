@@ -238,10 +238,63 @@ def test_doctor_narration_language_rows(cfg, monkeypatch, capsys):
     assert "EN" in out
 
     # piper voice mismatch is flagged loudly
-    monkeypatch.setenv("LANGUAGE", "hi")
+    # (namespaced var — bare LANGUAGE belongs to gettext, see config)
+    monkeypatch.setenv("SHORTFORGE_LANGUAGE", "hi")
     monkeypatch.setenv("TTS_ENGINE", "piper")
     monkeypatch.setenv("PIPER_VOICE", "/voices/en_US-lessac-medium.onnx")
     cli.cmd_doctor(Namespace(online=False))
     out = capsys.readouterr().out
     assert "MISMATCH" in out
     assert "en_US-lessac-medium.onnx" in out
+
+
+# ---------------------------------------------------------------------------
+# LANGUAGE must never come from the bare process env (gettext owns it)
+# ---------------------------------------------------------------------------
+def test_system_gettext_language_is_ignored(tmp_home, monkeypatch):
+    """GNU gettext sets LANGUAGE=en_in:en — config must stay English."""
+    from shortforge.config import load_config
+
+    monkeypatch.setenv("LANGUAGE", "en_in:en")   # system locale variable
+    cfg = load_config()
+    assert cfg.language == "en"
+
+
+def test_language_shortforge_var_and_locale_normalization(tmp_home,
+                                                          monkeypatch):
+    from shortforge.config import load_config
+
+    for raw, expected in [
+        ("en_in:en", "en"),
+        ("hi_IN", "hi"),
+        ("ta:ta_LK", "ta"),
+        ("EN", "en"),
+        ("", "en"),
+    ]:
+        monkeypatch.setenv("SHORTFORGE_LANGUAGE", raw)
+        assert load_config().language == expected, raw
+
+
+def test_language_from_env_file_beats_system_locale(tmp_home, monkeypatch):
+    """LANGUAGE inside .env is honoured even when gettext set the env."""
+    from shortforge.config import load_config
+
+    env_file = tmp_home / "lang.env"
+    env_file.write_text("LANGUAGE=hi\n", encoding="utf-8")
+    monkeypatch.setenv("SHORTFORGE_ENV_FILE", str(env_file))
+    monkeypatch.setenv("LANGUAGE", "fr_fr:fr")   # system var must lose
+    assert load_config().language == "hi"
+
+
+def test_invalid_language_still_rejected(tmp_home, monkeypatch):
+    from shortforge.config import ConfigError, load_config
+
+    monkeypatch.setenv("SHORTFORGE_LANGUAGE", "fr")
+    with pytest.raises(ConfigError, match="LANGUAGE"):
+        load_config()
+
+
+def test_config_accepts_locale_style_language_directly():
+    # direct construction (docs, tests, library use) normalizes too
+    assert Config(language="en_in:en").language == "en"
+    assert Config(language="hi_IN").language == "hi"

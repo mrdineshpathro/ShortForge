@@ -411,3 +411,118 @@ def test_watchdog_is_launcher_offline_command():
     assert "watchdog" in launcher.OFFLINE_COMMANDS
     command, is_job = launcher._classify(["watchdog", "--check"])
     assert command == "watchdog" and is_job is False
+
+
+# ---------------------------------------------------------------------------
+# Missing-browser auto-repair (v2.8.4): 'Executable doesn't exist …' is
+# deterministic — installing once beats blindly retrying 3× into the wall.
+# ---------------------------------------------------------------------------
+_MISSING_MSG = (
+    "BrowserType.launch: Executable doesn't exist at "
+    "/home/u/.cache/ms-playwright/chromium_headless_shell-1260/"
+    "chrome-headless-shell-linux64/chrome-headless-shell\n"
+    "Looks like Playwright was just installed or updated.\n"
+    "Please run the following command to download new browsers:\n"
+    "    playwright install"
+)
+
+
+def test_record_auto_installs_missing_browser_then_retries(
+        cfg, monkeypatch, tmp_path):
+    from shortforge.capture.recorder import GitHubRecorder
+
+    rec = GitHubRecorder(cfg)
+    state = {"once": 0, "install": 0}
+
+    def fake_once(self, cand, analysis, out_path, **kw):
+        state["once"] += 1
+        if state["once"] == 1:
+            raise RuntimeError(_MISSING_MSG)
+        return out_path
+
+    def fake_install(progress=None):
+        state["install"] += 1
+
+    monkeypatch.setattr(GitHubRecorder, "_record_once", fake_once)
+    monkeypatch.setattr(GitHubRecorder, "_install_browser",
+                        staticmethod(fake_install))
+    out = tmp_path / "rec.webm"
+    got = rec.record(None, None, out, retries=3)
+    assert got == out
+    assert state == {"once": 2, "install": 1}   # one repair, then success
+
+
+def test_record_does_not_install_for_ordinary_errors(cfg, monkeypatch,
+                                                     tmp_path):
+    from shortforge.capture import recorder as rec_mod
+    from shortforge.capture.recorder import GitHubRecorder, RecorderError
+
+    rec = GitHubRecorder(cfg)
+    state = {"install": 0}
+
+    def boom_once(self, cand, analysis, out_path, **kw):
+        raise ValueError("network down")
+
+    def fake_install(progress=None):
+        state["install"] += 1
+
+    monkeypatch.setattr(GitHubRecorder, "_record_once", boom_once)
+    monkeypatch.setattr(GitHubRecorder, "_install_browser",
+                        staticmethod(fake_install))
+    monkeypatch.setattr(rec_mod.time, "sleep", lambda s: None)
+    with pytest.raises(RecorderError, match="after 3 attempts"):
+        rec.record(None, None, tmp_path / "rec.webm", retries=3)
+    assert state["install"] == 0            # never installs for other errors
+
+
+def test_record_install_failure_gives_actionable_guidance(
+        cfg, monkeypatch, tmp_path):
+    from shortforge.capture.recorder import GitHubRecorder, RecorderError
+
+    rec = GitHubRecorder(cfg)
+
+    def boom_once(self, cand, analysis, out_path, **kw):
+        raise RuntimeError(_MISSING_MSG)
+
+    def boom_install(progress=None):
+        raise RecorderError(
+            "Playwright browser install failed. Run manually … "
+            "or set CAPTURE_BACKEND=card for offline rendering.")
+
+    monkeypatch.setattr(GitHubRecorder, "_record_once", boom_once)
+    monkeypatch.setattr(GitHubRecorder, "_install_browser",
+                        staticmethod(boom_install))
+    with pytest.raises(RecorderError, match="CAPTURE_BACKEND=card"):
+        rec.record(None, None, tmp_path / "rec.webm", retries=3)
+
+
+# ---------------------------------------------------------------------------
+# Near-silent piper output must fail HERE with guidance, not ship a
+# video whose "voiceover" is 0.6s of silence.
+# ---------------------------------------------------------------------------
+def test_piper_rejects_near_silent_sentence(cfg, monkeypatch, tmp_path):
+    import wave
+
+    from shortforge.models import GeneratedScript
+    from shortforge.tts.piper_voice import PiperVoice
+
+    voice = PiperVoice(cfg)
+    voice.piper = "/usr/bin/fake-piper"     # make `available` truthy
+    voice.voice = "/fake/voice.onnx"
+
+    def fake_piper(self, text, out_wav):
+        with wave.open(str(out_wav), "w") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"\x00\x00" * 1102)   # 0.05s of silence
+
+    monkeypatch.setattr(PiperVoice, "_run_piper", fake_piper)
+
+    script = GeneratedScript(
+        text="Hello world. Second sentence here.",
+        hook="Hello", word_count=6, cta="Subscribe.",
+        duration_target=40, category="developer-tools",
+    )
+    with pytest.raises(RuntimeError, match="near-silent"):
+        voice.synthesize(script, tmp_path / "out")

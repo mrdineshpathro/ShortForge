@@ -109,6 +109,7 @@ class FakeSession:
             "models": [{"name": "qwen2.5:3b"}]}
         self.generate_payloads = list(generate_payloads or [])
         self.generate_calls = 0
+        self.generate_prompts: list[str] = []
 
     def get(self, url, **kw):
         if url.endswith("/api/tags"):
@@ -118,6 +119,10 @@ class FakeSession:
     def post(self, url, json=None, **kw):
         assert url.endswith("/api/generate")
         self.generate_calls += 1
+        if isinstance(json, dict):
+            self.generate_prompts.append(str(json.get("prompt", "")))
+        else:
+            self.generate_prompts.append("")
         if not self.generate_payloads:
             return FakeResp(200, {"response": "{}"})
         payload = self.generate_payloads.pop(0)
@@ -227,6 +232,45 @@ def test_coerce_schema_json_array_string_and_numbers():
     assert coerce_schema({"x": '["a", "b"]'},
                          {"x": ["[str]", 2]})["x"] == ["a", "b"]
     assert coerce_schema({"n": 7}, {"n": ["[str]", 1]})["n"] == ["7"]
+
+
+# ---------------------------------------------------------------------------
+# Dropped keys / thin content must degrade, not kill the job (v2.8.4).
+# ---------------------------------------------------------------------------
+def test_generate_json_fills_dropped_keys_and_accepts_thin_fields():
+    """Even a repeated key-drop becomes a warned default, not a raise."""
+    schema = {"a": ["str", 5], "lim": ["str", 5]}
+    session = FakeSession(generate_payloads=[
+        '{"a": "hello"}',       # model omits "lim" entirely
+        '{"a": "hello"}',       # repair round drops it again
+    ])
+    client = OllamaClient(make_cfg(), sleep=lambda s: None, session=session)
+    result = client.generate_json("p", schema=schema, repair=True)
+    assert result["a"] == "hello"
+    assert result["lim"] == ""          # filled, type-valid
+    assert session.generate_calls == 2  # one repair re-ask
+
+
+def test_generate_json_repair_prompt_lists_every_key():
+    schema = {"a": ["str", 5], "lim": ["str", 5]}
+    session = FakeSession(generate_payloads=[
+        '{"a": "hello"}',
+        '{"a": "hello", "lim": "none"}',
+    ])
+    client = OllamaClient(make_cfg(), sleep=lambda s: None, session=session)
+    client.generate_json("p", schema=schema, repair=True)
+    assert session.generate_calls == 2
+    repair_prompt = session.generate_prompts[1]
+    assert "lim" in repair_prompt       # every key spelled out
+    assert '"a"' in repair_prompt or " a," in repair_prompt
+
+
+def test_generate_json_still_raises_on_broken_shape():
+    """Non-object payloads stay fatal after the repair round."""
+    session = FakeSession(generate_payloads=["[1, 2]", "[3]"])
+    client = OllamaClient(make_cfg(), sleep=lambda s: None, session=session)
+    with pytest.raises(OllamaError, match="Schema validation failed"):
+        client.generate_json("p", schema={"a": "str"}, repair=True)
 
 
 def test_generate_json_coerces_without_extra_roundtrip():

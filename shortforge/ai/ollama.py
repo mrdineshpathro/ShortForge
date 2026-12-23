@@ -124,6 +124,17 @@ def validate_schema(data: Any, schema: dict[str, Any]) -> list[str]:
     return errors
 
 
+# Content-length problems (thin but usable) vs broken JSON shape.
+# After coercion, remaining "missing key"/"too short"/"needs >= N
+# items" errors mean the model wrote little — not that the data is
+# unusable. Everything else (wrong type, not an object, …) is fatal.
+_CONTENT_ERROR_MARKERS = ("too short", "needs >=", "missing key")
+
+
+def _is_content_error(message: str) -> bool:
+    return any(marker in message for marker in _CONTENT_ERROR_MARKERS)
+
+
 def _split_items(text: str, min_items: int = 1) -> list[str]:
     """Split one model-written blob into list items.
 
@@ -232,13 +243,22 @@ def coerce_schema(data: Any, schema: dict[str, Any]) -> Any:
     if not isinstance(data, dict):
         return data
     for key, spec in schema.items():
-        if key not in data:
-            continue
         if isinstance(spec, list):
             expected = spec[0]
             min_len = spec[1] if len(spec) > 1 else 0
         else:
             expected, min_len = spec, 0
+        if key not in data:
+            # Fill a type-correct, content-free default so a dropped
+            # key degrades to a repairable/warnable thin field instead
+            # of killing the whole job with "missing key".
+            if expected == "[str]":
+                data[key] = []
+            elif expected == "int":
+                data[key] = 0
+            else:
+                data[key] = ""
+            continue
         value = data[key]
         if expected == "str":
             data[key] = _coerce_str(value)
@@ -385,7 +405,9 @@ class OllamaClient:
                 prompt
                 + "\n\nYour previous JSON had problems: "
                 + "; ".join(errors)
-                + ". Reply again with ONLY a corrected JSON object.",
+                + ". Reply again with ONLY a corrected JSON object that "
+                + "includes EVERY one of these keys: "
+                + ", ".join(schema.keys()) + ".",
                 system=sys_prompt, temperature=0.2,
                 num_predict=num_predict, json_mode=True,
             )
@@ -395,7 +417,15 @@ class OllamaClient:
             except ValueError as exc:
                 raise OllamaError(f"Invalid JSON after repair: {exc}") from exc
         if errors:
-            raise OllamaError("Schema validation failed: " + "; ".join(errors))
+            fatal = [e for e in errors if not _is_content_error(e)]
+            if fatal:
+                raise OllamaError(
+                    "Schema validation failed: " + "; ".join(errors))
+            # Type-valid but thin/empty fields even after the repair
+            # round: small local models omit content — a defaulted
+            # field beats a dead job. Accept loudly, never silently.
+            log.warning("JSON accepted with thin fields: %s",
+                        "; ".join(errors))
         return data
 
     def unload_memory(self) -> bool:

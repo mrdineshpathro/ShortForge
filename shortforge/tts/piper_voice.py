@@ -256,6 +256,20 @@ class PiperVoice:
                 spoken = apply_pronunciation(sentence)
                 seg_wav = tmp_root / f"seg_{i:03d}.wav"
                 self._run_piper(spoken, seg_wav)
+                seg_dur = self.wav_duration(seg_wav)
+                if seg_dur < 0.2:
+                    # piper exits 0 while writing silence (bad voice /
+                    # missing phoneme data) — catch it HERE with an
+                    # actionable error instead of shipping a video
+                    # with0.6s of "voiceover".
+                    raise RuntimeError(
+                        f"Piper produced near-silent audio for sentence "
+                        f"{i + 1}/{len(sentences)} ({seg_dur:.2f}s, "
+                        f"voice: {self.voice or 'auto'}). Run "
+                        "`shortforge doctor` — PIPER_VOICE must match "
+                        "your LANGUAGE and espeak-ng phoneme data must "
+                        "be installed."
+                    )
                 raw_segments.append((sentence, seg_wav))
 
             # Natural pauses: 0.28s between sentences, 0.55s before CTA.

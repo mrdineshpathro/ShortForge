@@ -4,7 +4,7 @@ Fully local pipeline: GitHub discovery -> Ollama analysis -> Piper voice ->
 Playwright screen recording -> FFmpeg editing -> Telegram delivery.
 """
 
-__version__ = "2.8.4"
+__version__ = "2.8.5"
 __author__ = "Dinesh Pathro"
 __channel__ = "GithubHacker"
 

@@ -121,9 +121,9 @@ CAPTURE_BACKEND=card
 
 ## 4. Keeping a run alive (Android Doze)
 
-Android kills background work aggressively. Generation + delivery of
-one batch can take many minutes, so hold a wake-lock for the duration
-of the run:
+Android kills background work aggressively. A run (generation +
+delivery, one video at a time) can take many minutes, so hold a
+wake-lock for the duration of the run:
 
 ```bash
 termux-wake-lock                 # before `shortforge run`
@@ -154,8 +154,8 @@ Also: **Settings → Apps → Termux → Battery → Unrestricted**
 - [ ] `shortforge test-telegram` passes
 - [ ] `shortforge generate` produces `voiceover.wav` +
       `recording.webm` + `final_short.mp4` (CPU render, minutes)
-- [ ] `shortforge run` → enter `2` → both videos arrive in Telegram
-      as one batch
+- [ ] `shortforge run` → enter `2` → both videos arrive in Telegram,
+      one after the other (each with title + GitHub link)
 - [ ] `termux-wake-lock` held during a run → the run completes
       (`shortforge status` shows the deliveries)
 - [ ] No legacy service running: `termux-job-scheduler -p` lists no

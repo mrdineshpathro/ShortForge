@@ -1,9 +1,10 @@
-"""v2.8.0 on-demand mode: prompt, per-run quota, batch delivery.
+"""v2.8.0 on-demand mode: prompt, per-run quota; v2.8.5 one-by-one sends.
 
 The user-facing contract: `run` asks "How many videos do you want?"
-(interactively) or takes `--count N` (scripts), generates ALL of them
-first, then sends everything to Telegram as ONE batch. Background
-auto-run and the fixed-times schedule are gone.
+(interactively) or takes `--count N` (scripts), and every video is
+sent to Telegram the moment it reaches READY — one by one, each
+message carrying the title + GitHub link (never one combined batch).
+Background auto-run and the fixed-times schedule are gone.
 """
 
 from __future__ import annotations
@@ -103,7 +104,7 @@ def test_run_count_out_of_range_rejected(tmp_home, capsys):
 
 # ------------------------------------------------- interactive happy path
 
-def test_run_asks_interactively_then_generates_and_batches(
+def test_run_asks_interactively_then_sends_one_by_one(
         tmp_home, tmp_path, monkeypatch, capsys):
     _db_env(tmp_path, monkeypatch)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -117,8 +118,13 @@ def test_run_asks_interactively_then_generates_and_batches(
 
     calls: list[tuple] = []
 
-    def fake_gen(cfg, db, args, count):
+    def fake_gen(cfg, db, args, count, *, on_ready=None):
         calls.append(("generate", count, cfg.daily_video_limit))
+        # the real _generate_batch fires on_ready per job the moment
+        # it reaches READY — mimic that contract here
+        for jid in (11, 12, 13):
+            if on_ready is not None:
+                on_ready(jid)
         return [11, 12, 13], 0
 
     def fake_deliver(cfg, db, jobs):
@@ -133,11 +139,40 @@ def test_run_asks_interactively_then_generates_and_batches(
     out = capsys.readouterr().out
     # the tool really asked the question…
     assert "How many videos do you want?" in out
-    # …generated ALL of them first, then delivered as ONE batch…
+    # …and EVERY job was delivered individually, right when ready:
     assert calls[0] == ("generate", 3, 3)   # quota = confirmed 0 + 3
-    assert calls[1] == ("deliver", [11, 12, 13])
-    assert "one batch" in out
+    assert calls[1:] == [("deliver", [11]), ("deliver", [12]),
+                         ("deliver", [13])]
+    assert "one batch" not in out          # batch wording is gone
+    assert "Sent #11 ✓" in out
     assert "Delivered 3/3" in out
+
+
+def test_generate_batch_fires_on_ready_per_job_in_order(
+        tmp_home, tmp_path, monkeypatch):
+    """Order contract of the real _generate_batch: gen → send, per job."""
+    db = _db_env(tmp_path, monkeypatch)
+    cfg = load_config()
+    ids = iter([101, 102])
+    monkeypatch.setattr(cli, "_select_and_reserve",
+                        lambda *a, **k: next(ids))
+    order: list[tuple[str, int]] = []
+
+    class FakePipeline:
+        def __init__(self, cfg, db, progress=None):
+            pass
+
+        def run_job(self, job_id, force=False):
+            order.append(("gen", job_id))
+
+    monkeypatch.setattr("shortforge.pipeline.Pipeline", FakePipeline)
+    jobs, failures = cli._generate_batch(
+        cfg, db, _ns(count=2), 2,
+        on_ready=lambda jid: order.append(("send", jid)))
+    assert jobs == [101, 102]
+    assert failures == 0
+    assert order == [("gen", 101), ("send", 101),
+                     ("gen", 102), ("send", 102)]
 
 
 def test_run_count_skips_prompt(tmp_home, tmp_path, monkeypatch, capsys):
@@ -149,8 +184,13 @@ def test_run_count_skips_prompt(tmp_home, tmp_path, monkeypatch, capsys):
         raise AssertionError("prompt must not appear with --count")
 
     monkeypatch.setattr("builtins.input", no_prompt)
-    monkeypatch.setattr(cli, "_generate_batch",
-                        lambda cfg, db, args, count: ([1], 0))
+
+    def fake_gen(cfg, db, args, count, *, on_ready=None):
+        if on_ready is not None:
+            on_ready(1)          # sent the moment it is READY
+        return [1], 0
+
+    monkeypatch.setattr(cli, "_generate_batch", fake_gen)
     delivered: list[list[int]] = []
     monkeypatch.setattr(
         cli, "_batch_deliver",
